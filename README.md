@@ -2,6 +2,10 @@
 
 This repository is part of the [Bayesian Light Source Separator (BLISS)](https://github.com/prob-ml/bliss) software family. It implements two forms of neural probabilistic weak lensing inference. The first infers convergence maps from images, and the second infers LambdaCDM parameters from convergence maps.
 
+Code for ["Neural Posterior Estimation for Tomographic Weak Lensing Mass Mapping"](https://arxiv.org/pdf/2609.07833) is in `images_to_maps`. The figures and tables can be reproduced using the notebooks in `images_to_maps/dc2`.
+
+Code for ["Neural Posterior Estimation for Inferring Weak Lensing Shear"](https://arxiv.org/pdf/2607.09867) is in `images_to_maps`. The figures and tables can be reproduced using the notebooks in `images_to_maps/descwl`.
+
 ## Installation
 
 Create a virtual environment and install dependencies:
@@ -12,11 +16,7 @@ source .venv/bin/activate
 uv sync
 ```
 
-For development dependencies (Jupyter, linting, etc.):
-
-```bash
-uv sync --group dev
-```
+Default data paths in the configs can be overridden on the command line (e.g., `paths.dc2_cache=...` for DC2 training, or `output_dir=...` and `data_dir=...` for maps to cosmology).
 
 ## Images to maps
 
@@ -49,7 +49,7 @@ Flow matching:
 python -m images_to_maps.dc2.train --config-name=config_train_flowmatching
 ```
 
-Both configs train on the padded crops with the network from the paper (`ch_max=1024`, `initial_downsample=false`, `more_up_layers=true`), which needs a GPU with more than 11 GB of memory. The same configs are used on every server; override paths on the command line if needed (e.g. `paths.dc2_cache=...`). Run training from the repository root, since logs and checkpoints are written to `images_to_maps/results/dc2/{npe,flowmatching}/<version>/` relative to the working directory.
+Both configs train on the padded crops with the network from the paper (`ch_max=1024`, `initial_downsample=false`, `more_up_layers=true`), which needs a GPU with more than 11 GB of memory. The same configs are used on every server; override paths on the command line if needed (e.g., `paths.dc2_cache=...`). Run training from the repository root, since logs and checkpoints are written to `images_to_maps/results/dc2/{npe,flowmatching}/<version>/` relative to the working directory.
 
 #### Sample (flow matching)
 
@@ -61,9 +61,28 @@ python -m images_to_maps.dc2.stitch_flowmatching_samples --split all \
 
 This draws posterior samples of the shear and convergence maps for each whole tract in `surveys.dc2.tracts`. It integrates a single ODE over the tract, stitching the velocities from each crop's interior at every step, so neighboring crops share one sample. For each tract it writes `tract_<tract>_global_flowmatching_stitched_samples.pt` (samples, posterior mean, true maps, and RA/Dec) and a metrics JSON. Use `--split all`: the sampler needs every crop in a tract, and the test region can be cut out of the tract maps afterwards. Pass `--ckpt` explicitly, because the default checkpoint is from an earlier run. Run `--help` for the other options.
 
+#### Kaiser-Squires comparison
+
+`kaiser_squires.py` computes Kaiser-Squires convergence maps on a tract's tile grid, for comparison with NPE. It reads the cached crops, the merged per-tract catalogs written with `--write-catalogs`, the DC2 object catalog, and the DC2 Run2.2i DR6 metacalibration tables. We copied the metacalibration tables from NERSC (alternatively, see [GCRCatalogs](https://github.com/LSSTDESC/gcr-catalogs)); by default they are read from `/nfs/turbo/lsa-regier/dc2_wl_catalog/DC2-prod/Run2.2i/dpdd/Run2.2i-dr6-v2/metacal_table_summary`. Generate the maps used in `kaisersquires.ipynb` from the repository root:
+
+```bash
+OUT=images_to_maps/results/dc2/kaiser_squires
+python -m images_to_maps.dc2.kaiser_squires --output $OUT/oracle_tract3828_pad40.npz
+python -m images_to_maps.dc2.kaiser_squires --shear-source lensed_ellipticity --selection all_detected \
+    --output $OUT/perfectshape_all_detected_tract3828_pad40.npz
+python -m images_to_maps.dc2.kaiser_squires --shear-source lensed_ellipticity --selection metacal \
+    --output $OUT/perfectshape_metacal_tract3828_pad40.npz
+python -m images_to_maps.dc2.kaiser_squires --shear-source metacal --selection metacal --test-tiles 0 72 36 108 \
+    --output $OUT/metacal_tract3828_pad40_test72.npz
+```
+
+Run `--help` for the other options.
+
 #### Notebooks
 
-- **Results**: `images_to_maps/dc2/results/credibleintervals.ipynb`, `crosscorrelation.ipynb`, `flowmatching.ipynb`, `posteriormeanmaps.ipynb`
+Before running the results notebooks, copy the best checkpoint from training (in `images_to_maps/results/dc2/npe/<version>/checkpoints/`) to `images_to_maps/dc2/results/checkpoints/`, and set the checkpoint path at the top of each notebook to match.
+
+- **Results**: `images_to_maps/dc2/results/credibleintervals.ipynb`, `crosscorrelation.ipynb`, `flowmatching.ipynb`, `inferencetiming.ipynb`, `kaisersquires.ipynb`, `posteriormeanmaps.ipynb`
 - **Exploratory**: `images_to_maps/dc2/exploratory/dc2imageandmaps.ipynb`, `ellipticity.ipynb`, `galaxyproperties.ipynb`, `twopoint.ipynb`
 
 ### descwl-shear-sims
@@ -74,10 +93,10 @@ This draws posterior samples of the shear and convergence maps for each whole tr
 python -m images_to_maps.descwl.train
 ```
 
-Or with Hydra config override:
+Override config values with Hydra syntax, e.g. to train on a different cached dataset:
 
 ```bash
-python -m images_to_maps.descwl.train --config-path=. --config-name=config_train_npe
+python -m images_to_maps.descwl.train paths.cached_data=/path/to/cached_data
 ```
 
 #### Run AnaCal
@@ -90,7 +109,7 @@ python -u images_to_maps/descwl/run_anacal.py
 
 #### Notebooks
 
-- **Results**: `images_to_maps/descwl/results/compute_npe_credibleintervals.py`, `credibleintervals.ipynb`, `scatterplots.ipynb`
+- **Results**: `images_to_maps/descwl/results/compute_npe_credibleintervals.py`, `credibleintervals.ipynb`, `densityplots.ipynb`, `inferencetime.ipynb`, `scatterplots.ipynb`
 - **Exploratory**: `images_to_maps/descwl/exploratory/images.ipynb`
 
 ### View training logs
