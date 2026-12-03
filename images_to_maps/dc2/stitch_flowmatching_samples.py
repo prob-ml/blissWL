@@ -26,14 +26,6 @@ from images_to_maps.dc2.dc2 import padded_crop_position  # noqa: E402
 LOGGER = logging.getLogger(__name__)
 
 FIELDS = ("shear_1", "shear_2", "convergence")
-DEFAULT_CKPT_DIR = (
-    "images_to_maps/results/dc2/flowmatching/"
-    "padded_nanpsf_512_True_False_scale100.0/checkpoints"
-)
-DEFAULT_OUTPUT = (
-    "images_to_maps/results/dc2/flowmatching/"
-    "padded_nanpsf_512_True_False_scale100.0/global_stitched_samples"
-)
 
 
 @dataclass
@@ -61,7 +53,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--config-name", default="config_train_flowmatching")
     parser.add_argument("--ckpt", default=None)
     parser.add_argument("--cache", default=None)
-    parser.add_argument("--output", default=DEFAULT_OUTPUT)
+    parser.add_argument(
+        "--output",
+        default=None,
+        help="Output directory. Defaults to global_stitched_samples/ in the config's run directory.",
+    )
     parser.add_argument(
         "--tracts",
         nargs="+",
@@ -166,14 +162,20 @@ def checkpoint_epoch(path: Path) -> int:
     return int(match.group(1))
 
 
-def resolve_checkpoint_path(ckpt_arg: str | None) -> Path:
+def run_directory(cfg: Any) -> Path:
+    """The training run directory of the config (TensorBoard logger save_dir/name/version)."""
+    logger_cfg = cfg.train.trainer.logger
+    return Path(logger_cfg.save_dir) / logger_cfg.name / str(logger_cfg.version)
+
+
+def resolve_checkpoint_path(ckpt_arg: str | None, ckpt_dir: Path) -> Path:
+    """``ckpt_arg`` if given, otherwise the highest-epoch ``encoder_epoch=*.ckpt`` in ``ckpt_dir``."""
     if ckpt_arg is not None:
         ckpt_path = Path(ckpt_arg)
         if not ckpt_path.exists():
             raise FileNotFoundError(f"Checkpoint does not exist: {ckpt_path}")
         return ckpt_path
 
-    ckpt_dir = Path(DEFAULT_CKPT_DIR)
     checkpoints = sorted(ckpt_dir.glob("encoder_epoch=*.ckpt"), key=checkpoint_epoch)
     if not checkpoints:
         raise FileNotFoundError(
@@ -857,9 +859,12 @@ def main() -> None:
     if not selected_paths:
         raise FileNotFoundError("No files selected after split and tract filtering")
 
-    output_dir = Path(args.output)
+    run_dir = run_directory(cfg)
+    output_dir = (
+        Path(args.output) if args.output else run_dir / "global_stitched_samples"
+    )
     output_dir.mkdir(parents=True, exist_ok=True)
-    ckpt_path = resolve_checkpoint_path(args.ckpt)
+    ckpt_path = resolve_checkpoint_path(args.ckpt, run_dir / "checkpoints")
     device = torch.device(
         args.device or ("cuda" if torch.cuda.is_available() else "cpu")
     )

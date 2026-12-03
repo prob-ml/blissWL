@@ -8,6 +8,7 @@ from einops import rearrange
 from torchmetrics import MetricCollection
 
 from images_to_maps.convnet import MassMapNet
+from images_to_maps.encoder import build_lr_scheduler
 from images_to_maps.utils.tile_mask import crop_catalog_to_mask, get_tile_mask
 
 
@@ -64,6 +65,7 @@ class FlowMatching(L.LightningModule):
         velo_net_channels: int,
         scale_factor: float = 1.0,
         optimizer_params: Optional[dict] = None,
+        scheduler_params: Optional[dict] = None,
         mode_metrics: Optional[MetricCollection] = None,
         sample_metrics: Optional[MetricCollection] = None,
         sample_image_renders: Optional[MetricCollection] = None,
@@ -89,6 +91,8 @@ class FlowMatching(L.LightningModule):
         self.velo_net_channels = velo_net_channels
         self.scale_factor = scale_factor
         self.optimizer_params = optimizer_params
+        # learning-rate schedule as in MassMapEncoder (e.g. name: cosine); None keeps a constant rate
+        self.scheduler_params = scheduler_params
         self.mode_metrics = mode_metrics
         self.sample_metrics = sample_metrics
         self.sample_image_renders = sample_image_renders
@@ -387,4 +391,6 @@ class FlowMatching(L.LightningModule):
 
     def configure_optimizers(self):
         optimizer = torch.optim.Adam(self.parameters(), **self.optimizer_params)
-        return optimizer
+        if self.scheduler_params is None:
+            return optimizer
+        return [optimizer], [build_lr_scheduler(optimizer, self.scheduler_params)]

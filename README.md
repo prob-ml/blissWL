@@ -54,12 +54,12 @@ Both configs train on the padded crops with the network from the paper (`ch_max=
 #### Sample (flow matching)
 
 ```bash
-python -m images_to_maps.dc2.stitch_flowmatching_samples --split all \
+python -m images_to_maps.dc2.stitch_flowmatching_samples --split all --tracts 3828 \
     --ckpt images_to_maps/results/dc2/flowmatching/<version>/checkpoints/encoder_epoch=<epoch>.ckpt \
     --output <output_dir> --num-samples 100
 ```
 
-This draws posterior samples of the shear and convergence maps for each whole tract in `surveys.dc2.tracts`. It integrates a single ODE over the tract, stitching the velocities from each crop's interior at every step, so neighboring crops share one sample. For each tract it writes `tract_<tract>_global_flowmatching_stitched_samples.pt` (samples, posterior mean, true maps, and RA/Dec) and a metrics JSON. Use `--split all`: the sampler needs every crop in a tract, and the test region can be cut out of the tract maps afterwards. Pass `--ckpt` explicitly, because the default checkpoint is from an earlier run. Run `--help` for the other options.
+This draws posterior samples of the shear and convergence maps for each whole tract passed with `--tracts` (by default, every tract in `surveys.dc2.tracts`). Tract 3828 contains the test region. It integrates a single ODE over the tract, stitching the velocities from each crop's interior at every step, so neighboring crops share one sample. For each tract it writes `tract_<tract>_global_flowmatching_stitched_samples.pt` (samples, posterior mean, true maps, and RA/Dec) and a metrics JSON. Use `--split all`: the sampler needs every crop in a tract, and the test region can be cut out of the tract maps afterwards. Without `--ckpt`, the sampler uses the latest checkpoint of the run defined by `config_train_flowmatching.yaml`. Run `--help` for the other options.
 
 #### Kaiser-Squires comparison
 
@@ -82,7 +82,7 @@ Run `--help` for the other options.
 
 Before running the results notebooks, copy the best checkpoint from training (in `images_to_maps/results/dc2/npe/<version>/checkpoints/`) to `images_to_maps/dc2/results/checkpoints/`, and set the checkpoint path at the top of each notebook to match.
 
-- **Results**: `images_to_maps/dc2/results/credibleintervals.ipynb`, `crosscorrelation.ipynb`, `flowmatching.ipynb`, `inferencetiming.ipynb`, `kaisersquires.ipynb`, `posteriormeanmaps.ipynb`
+- **Results**: `images_to_maps/dc2/results/credibleintervals.ipynb`, `crosscorrelation.ipynb`, `inferencetiming.ipynb`, `kaisersquires.ipynb`, `posteriormeanmaps.ipynb`
 - **Exploratory**: `images_to_maps/dc2/exploratory/dc2imageandmaps.ipynb`, `ellipticity.ipynb`, `galaxyproperties.ipynb`, `twopoint.ipynb`
 
 ### descwl-shear-sims
