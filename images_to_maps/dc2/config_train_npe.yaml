@@ -11,7 +11,9 @@ hydra:
         dir: .
 
 paths:
-    dc2: /data/scratch/dc2local
+    dc2: /nfs/turbo/lsa-regier/dc2_nersc
+    cosmodc2: /nfs/turbo/lsa-regier/lsstdesc-public/dc2/cosmoDC2_v1.1.4
+    dc2_cache: /nfs/turbo/lsa-regier/dc2_wl
     output: images_to_maps
 
 variational_factors:
@@ -61,15 +63,17 @@ encoder:
     more_up_layers: true
     num_bottleneck_layers: 0
     image_normalizers: ${lensing_normalizers_nanpsf}
+    loss_mask_key: loss_mask  # loss and val/test metrics use only the crop interiors
     var_dist:
         _target_: images_to_maps.variational_dist.VariationalDist
         tile_slen: ${surveys.dc2.tile_slen}
         factors: ${variational_factors}
     optimizer_params:
         lr: 1e-4
-    scheduler_params:
-        milestones: []
-        gamma: 1.0
+    scheduler_params:  # stepped once per epoch (encoder.build_lr_scheduler)
+        name: cosine  # cosine decay from optimizer_params.lr to eta_min
+        T_max: ${train.trainer.max_epochs}  # lr reaches eta_min at the end of training
+        eta_min: 1e-6
     loss_plots_location: ${paths.output}/${train.trainer.logger.name}/${train.trainer.logger.version}/loss_plots
     mode_metrics:
         _target_: torchmetrics.MetricCollection
@@ -87,20 +91,28 @@ encoder:
 surveys:
     dc2:
         _target_: images_to_maps.dc2.dc2.LensingDC2DataModule
-        dc2_image_dir: /data/scratch/dc2_nfs/run2.2i-dr6-v4/coadd-t3828-t3829/deepCoadd-results/
-        dc2_cat_path: ${paths.dc2}/dc2_lensing_catalog.pkl
-        image_slen: 4096
-        n_image_split: 2  # split into n_image_split**2 subimages
         tile_slen: 256
-        splits: 0:80/80:90/90:100
-        splits_type: percent
+        tracts: [3828, 3829, 4026, 4027]  # tracts to generate (generate_dc2_cache.py) and load
+        # Train/val/test regions as rectangles of crops in each tract's 27 x 27 crop grid
+        # (row 0 is the south edge; RA decreases with col). Ranges are inclusive.
+        # Test takes precedence over val; all other crops are train.
+        splits: null
+        split_regions:
+            test:  # 18 x 18 crops, RA 55.70-56.98, Dec -37.22 to -36.20
+                - {tract: 3828, rows: [0, 17], cols: [9, 26]}
+            val:  # L-shaped band, 7 crops wide, around the test block
+                - {tract: 3828, rows: [0, 24], cols: [2, 26]}
+        # drop train crops within this many crops of val/test (same tract only; no
+        # crop of 3829, 4026 or 4027 has an image window touching val/test sky)
+        train_buffer_crops: 1
         avg_ellip_kernel_size: 15  # must be odd
         avg_ellip_kernel_sigma: 15
         redshift_quantiles: [0.00, 0.762988, 1.120420, 1.592735]
         num_redshift_bins: 4  # length of redshift_quantiles
         batch_size: 1
-        num_workers: 1
-        cached_data_path: ${paths.dc2}/dc2_lensing_splits
+        num_workers: 4  # one crop per cached file, so workers read different files in parallel
+        cached_data_path: ${paths.dc2_cache}
+        exclude_file_list_path: null
         train_transforms:
             - _target_: images_to_maps.data_augmentation.LensingRotateFlipTransform
         shuffle_file_order: false  # partition train/val/test by ra/dec so that we can compute 2PCFs on spatially contiguous test set
@@ -114,12 +126,12 @@ train:
             _target_: lightning.pytorch.loggers.TensorBoardLogger
             save_dir: ${paths.output}
             name: results/dc2/npe
-            version: nanpsf_${encoder.ch_max}_${encoder.initial_downsample}_${encoder.more_up_layers}
+            version: padded_nanpsf_${encoder.ch_max}_${encoder.initial_downsample}_${encoder.more_up_layers}_4tracts_cosine100
             default_hp_metric: false
         reload_dataloaders_every_n_epochs: 0
         check_val_every_n_epoch: 1
         log_every_n_steps: 10
-        max_epochs: 300
+        max_epochs: 100  # also the length of the cosine schedule (scheduler_params.T_max)
         accelerator: gpu
         devices: 1
         precision: 32-true
@@ -132,11 +144,18 @@ train:
             monitor: val/_loss
             mode: min
             save_on_train_epoch_end: false
-        early_stopping:
-            _target_: lightning.pytorch.callbacks.EarlyStopping
-            monitor: val/_loss
-            mode: min
-            patience: 100
+        latest_checkpoint:
+            # latest.ckpt, overwritten after every validation, for resuming after a
+            # time limit. (save_last on the callback above only updates when the best
+            # checkpoint changes, so it would resume from the best epoch instead.)
+            _target_: lightning.pytorch.callbacks.ModelCheckpoint
+            filename: latest
+            monitor: null
+            save_top_k: 1
+            save_on_train_epoch_end: false
+            enable_version_counter: false
+        # no early stopping: the cosine schedule runs for all max_epochs, and the
+        # checkpointing callback above keeps the epoch with the best val/_loss
     data_source: ${surveys.dc2}
     encoder: ${encoder}
     seed: 123123

@@ -1,10 +1,10 @@
-"""Utility functions for DC2 data processing.
+"""Utility functions for DC2 data processing and paper figures.
 
-These are local copies of utilities from bliss core modules to make the
-weak lensing DC2 case study fully standalone.
+The data-processing functions are local copies of utilities from bliss core
+modules, to make the weak lensing DC2 case study fully standalone.
 """
 
-import collections
+from pathlib import Path
 
 import numpy as np
 import torch
@@ -15,33 +15,6 @@ from astropy.wcs import WCS
 def wcs_from_wcs_header_str(wcs_header_str: str):
     """Parse WCS from FITS header string."""
     return WCS(Header.fromstring(wcs_header_str))
-
-
-def map_nested_dicts(cur_dict, func):
-    """Recursively apply a function to all values in a nested dict."""
-    if isinstance(cur_dict, collections.abc.Mapping):
-        return {k: map_nested_dicts(v, func) for k, v in cur_dict.items()}
-    return func(cur_dict)
-
-
-def unpack_dict(ori_dict):
-    """Convert dict of lists to list of dicts."""
-    return [
-        dict(zip(ori_dict, v, strict=True))
-        for v in zip(*ori_dict.values(), strict=True)
-    ]
-
-
-def split_tensor(ori_tensor, split_size, split_first_dim, split_second_dim):
-    """Split a tensor along two dimensions into a list of sub-tensors."""
-    tensor_splits = torch.stack(ori_tensor.split(split_size, dim=split_first_dim))
-    tensor_splits = torch.stack(
-        tensor_splits.split(split_size, dim=split_second_dim + 1), dim=1
-    )
-    return [
-        sub_tensor.squeeze(0)
-        for sub_tensor in tensor_splits.flatten(0, 1).split(1, dim=0)
-    ]
 
 
 def plocs_from_ra_dec(ras, decs, wcs):
@@ -101,3 +74,45 @@ def get_bands_flux_and_psf(bands, catalog, median=True):
         psf_params_list.append(torch.tensor(np.array(psf_params_cur_band)))
 
     return torch.stack(flux_list).t(), torch.stack(psf_params_list).unsqueeze(0)
+
+
+# --- Paper figures ---
+
+
+def flatten_png(path) -> None:
+    """Composite an RGBA PNG onto white in place, keeping its dpi tag.
+
+    ``out = rint(rgb * a + 255 * (1 - a))`` with ``a = alpha / 255``; non-RGBA files are left
+    unchanged.
+    """
+    from PIL import Image  # imported here so the data pipeline does not load Pillow
+
+    path = Path(path)
+    with Image.open(path) as im:
+        im.load()
+        if im.mode != "RGBA":
+            return
+        dpi = im.info.get("dpi")
+        rgba = np.asarray(im).astype(np.float64)
+
+    alpha = rgba[..., 3:4] / 255.0
+    rgb = np.rint(rgba[..., :3] * alpha + 255.0 * (1.0 - alpha)).astype(np.uint8)
+    save_kwargs = {"optimize": True, "compress_level": 9}
+    if dpi is not None:
+        save_kwargs["dpi"] = dpi
+    Image.fromarray(rgb, "RGB").save(path, **save_kwargs)
+
+
+def save_figure(fig, path, **savefig_kwargs) -> None:
+    """``fig.savefig(path, **savefig_kwargs)``, then flatten the PNG onto white.
+
+    Matplotlib always writes PNGs with an alpha channel. pdfTeX must decode and re-encode every
+    PNG that has one, which made a pdflatex pass of the AJ manuscript take ~23 s instead of ~2 s.
+    ``save_figure`` saves with ``fig.savefig`` and then composites the PNG onto white, writing
+    8-bit RGB with the same dpi tag. On a white page the result looks the same as the
+    transparent original; the dpi tag matters because pdfTeX uses it for the image's natural size,
+    and dropping it shifts nearby TikZ labels slightly.
+    """
+    fig.savefig(path, **savefig_kwargs)
+    if Path(path).suffix.lower() == ".png":
+        flatten_png(path)

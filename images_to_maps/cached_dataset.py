@@ -44,6 +44,11 @@ class ChunkingSampler(Sampler):
     def __iter__(self):
         return iter(self.dataset.get_chunked_indices())
 
+    def set_epoch(self, epoch: int) -> None:
+        """Reshuffle for ``epoch`` (Lightning calls this at the start of every
+        training epoch, including after resuming from a checkpoint)."""
+        self.dataset.current_epoch = epoch
+
 
 class DistributedChunkingSampler(DistributedSampler):
     """Distributed sampler that respects chunked data ordering."""
@@ -66,6 +71,12 @@ class DistributedChunkingSampler(DistributedSampler):
         chunked_indices = self.dataset.get_chunked_indices()
         return iter([chunked_indices[i] for i in pre_indices])
 
+    def set_epoch(self, epoch: int) -> None:
+        # DistributedSampler.set_epoch only affects its own shuffling, which is off;
+        # also pass the epoch to the dataset so every rank reshuffles the same way
+        super().set_epoch(epoch)
+        self.dataset.current_epoch = epoch
+
 
 class ChunkingDataset(Dataset):
     """Dataset that loads data from chunked .pt files."""
@@ -76,7 +87,7 @@ class ChunkingDataset(Dataset):
         self.shuffle = shuffle
         self.transform = transform
         self.seed = seed
-        self.current_epoch = 0  # Updated by datamodule
+        self.current_epoch = 0  # updated by the sampler's set_epoch
 
         self.accumulated_file_sizes = torch.zeros(
             len(self.file_paths), dtype=torch.int64
@@ -163,6 +174,7 @@ class CachedSimulatedDataModule(L.LightningDataModule):
         shuffle_file_order: bool = True,
         seed: int = 0,
         splits_type: str = "percent",
+        exclude_file_list_path: str | None = None,
     ):
         super().__init__()
 
@@ -176,6 +188,9 @@ class CachedSimulatedDataModule(L.LightningDataModule):
         self.shuffle_file_order = shuffle_file_order
         self.seed = seed
         self.splits_type = splits_type
+        self.exclude_file_list_path = (
+            pathlib.Path(exclude_file_list_path) if exclude_file_list_path else None
+        )
 
         self.file_paths = None
         self.slices = None
@@ -218,12 +233,48 @@ class CachedSimulatedDataModule(L.LightningDataModule):
 
         raise RuntimeError(f"setup skips stage {stage}")
 
-    def _load_file_paths_and_slices(self):
+    def _load_excluded_file_names(self) -> set[str]:
+        if self.exclude_file_list_path is None:
+            return set()
+        if not self.exclude_file_list_path.exists():
+            raise FileNotFoundError(
+                f"exclude_file_list_path does not exist: {self.exclude_file_list_path}"
+            )
+        excluded = set()
+        with self.exclude_file_list_path.open() as f:
+            for line in f:
+                stripped = line.split("#", 1)[0].strip()
+                if not stripped:
+                    continue
+                excluded.add(os.path.basename(stripped))
+        return excluded
+
+    def _filter_file_names(self, file_names: list[str]) -> list[str]:
+        """Hook for subclasses to select cached files before splitting."""
+        return file_names
+
+    def _list_file_names(self) -> list[str]:
+        """Sorted cached file names after the exclusion list and subclass filter."""
         file_names = [
             f
             for f in sorted(os.listdir(str(self.cached_data_path)))
             if f.endswith(".pt")
         ]
+        excluded_file_names = self._load_excluded_file_names()
+        if excluded_file_names:
+            before_count = len(file_names)
+            file_names = [f for f in file_names if f not in excluded_file_names]
+            logger = logging.getLogger("CachedSimulatedDataModule")
+            logger.info(
+                "Excluded %d cached files listed in %s; %d files remain",
+                before_count - len(file_names),
+                self.exclude_file_list_path,
+                len(file_names),
+            )
+        return self._filter_file_names(file_names)
+
+    def _load_file_paths_and_slices(self):
+        file_names = self._list_file_names()
         if self.shuffle_file_order:
             random.shuffle(file_names)
         if self.subset_fraction:
@@ -280,6 +331,11 @@ class CachedSimulatedDataModule(L.LightningDataModule):
         )
 
     def train_dataloader(self):
+        # Lightning creates the first epoch's iterator before it calls the
+        # sampler's set_epoch, so start from the trainer's epoch here. Otherwise the
+        # first epoch after resuming from a checkpoint reuses epoch 0's order.
+        if self.trainer is not None:
+            self.train_dataset.current_epoch = self.trainer.current_epoch
         return self._get_dataloader(self.train_dataset)
 
     def val_dataloader(self):

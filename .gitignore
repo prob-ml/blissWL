@@ -8,7 +8,9 @@
 **/lightning_logs
 **/scratch
 **/figures
+**/checkpoints
 .claude
+scratch
 
 # results
 maps_to_cosmology/results*
