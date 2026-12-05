@@ -51,6 +51,16 @@ def parse_args() -> argparse.Namespace:
         )
     )
     parser.add_argument("--config-name", default="config_train_flowmatching")
+    parser.add_argument(
+        "overrides",
+        nargs="*",
+        help=(
+            "Hydra overrides for the config, as in training (e.g. "
+            "encoder.ch_max=512). Use the same overrides as the training run, so the "
+            "model and the default checkpoint and output directories match it. Do not "
+            "put them directly after --tracts, which would read them as tracts."
+        ),
+    )
     parser.add_argument("--ckpt", default=None)
     parser.add_argument("--cache", default=None)
     parser.add_argument(
@@ -88,6 +98,16 @@ def parse_args() -> argparse.Namespace:
         help="Number of global posterior samples evaluated together.",
     )
     parser.add_argument(
+        "--sample-chunk-size",
+        type=int,
+        default=100,
+        help=(
+            "Number of global posterior samples integrated at a time. The ODE state of "
+            "a chunk is kept on the device, so this bounds device memory; finished "
+            "chunks are moved to the CPU."
+        ),
+    )
+    parser.add_argument(
         "--crop-batch-size",
         type=int,
         default=64,
@@ -107,13 +127,14 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--log-level", default="INFO", choices=("DEBUG", "INFO", "WARNING", "ERROR")
     )
-    return parser.parse_args()
+    # intermixed, so overrides may come before or after the options
+    return parser.parse_intermixed_args()
 
 
-def load_config(config_name: str) -> Any:
+def load_config(config_name: str, overrides: list[str] | None = None) -> Any:
     config_dir = Path(__file__).resolve().parent
     with initialize_config_dir(version_base=None, config_dir=str(config_dir)):
-        cfg = compose(config_name=config_name)
+        cfg = compose(config_name=config_name, overrides=list(overrides or []))
     OmegaConf.resolve(cfg)
     return cfg
 
@@ -737,7 +758,9 @@ def sample_global_tract(
     output_dir: Path,
     ckpt_path: Path,
     config_name: str,
+    config_overrides: list[str],
     num_samples: int,
+    sample_chunk_size: int,
     sample_batch_size: int,
     crop_batch_size: int,
     allow_incomplete: bool,
@@ -773,17 +796,30 @@ def sample_global_tract(
             "pass --allow-incomplete for smoke tests."
         )
 
-    z_samples = integrate_global_ode(
-        model=model,
-        embeddings=embeddings,
-        records=records,
-        num_samples=num_samples,
-        full_h=full_h,
-        full_w=full_w,
-        sample_batch_size=sample_batch_size,
-        crop_batch_size=crop_batch_size,
-        device=device,
-    )
+    # samples are independent ODEs, so integrate them a chunk at a time to bound
+    # device memory (each chunk's state includes every crop's border tiles)
+    z_chunks = []
+    for chunk_start in range(0, num_samples, sample_chunk_size):
+        chunk_n = min(sample_chunk_size, num_samples - chunk_start)
+        LOGGER.info(
+            "Integrating samples %d-%d of %d",
+            chunk_start + 1,
+            chunk_start + chunk_n,
+            num_samples,
+        )
+        z_chunk = integrate_global_ode(
+            model=model,
+            embeddings=embeddings,
+            records=records,
+            num_samples=chunk_n,
+            full_h=full_h,
+            full_w=full_w,
+            sample_batch_size=sample_batch_size,
+            crop_batch_size=crop_batch_size,
+            device=device,
+        )
+        z_chunks.append(z_chunk.cpu())
+    z_samples = torch.cat(z_chunks)
     samples = z_samples_to_field_maps(model, z_samples)
     posterior_mean = {field: value.mean(dim=0) for field, value in samples.items()}
     metrics = compute_metrics(targets, posterior_mean, coverage)
@@ -796,6 +832,7 @@ def sample_global_tract(
         "num_ode_steps": int(model.num_ode_steps),
         "checkpoint": str(ckpt_path),
         "config_name": config_name,
+        "config_overrides": config_overrides,
         "sampler": "global_velocity_stitching",
         "coverage": coverage,
         "ra": ra,
@@ -844,12 +881,14 @@ def main() -> None:
         raise ValueError("--num-samples must be positive")
     if args.sample_batch_size < 1:
         raise ValueError("--sample-batch-size must be positive")
+    if args.sample_chunk_size < 1:
+        raise ValueError("--sample-chunk-size must be positive")
     if args.crop_batch_size < 1:
         raise ValueError("--crop-batch-size must be positive")
     if args.num_ode_steps is not None and args.num_ode_steps < 1:
         raise ValueError("--num-ode-steps must be positive")
 
-    cfg = load_config(args.config_name)
+    cfg = load_config(args.config_name, args.overrides)
     selected_paths = load_file_paths(cfg, args.cache, args.split)
     if args.tracts is not None:
         wanted = set(args.tracts)
@@ -870,6 +909,7 @@ def main() -> None:
     )
     torch.manual_seed(args.seed)
     LOGGER.info("Using device %s", device)
+    LOGGER.info("Using config %s with overrides %s", args.config_name, args.overrides)
     LOGGER.info("Using checkpoint %s", ckpt_path)
     LOGGER.info("Selected %d crop files from split %s", len(selected_paths), args.split)
 
@@ -892,7 +932,9 @@ def main() -> None:
             output_dir=output_dir,
             ckpt_path=ckpt_path,
             config_name=args.config_name,
+            config_overrides=args.overrides,
             num_samples=args.num_samples,
+            sample_chunk_size=args.sample_chunk_size,
             sample_batch_size=args.sample_batch_size,
             crop_batch_size=args.crop_batch_size,
             allow_incomplete=args.allow_incomplete,
