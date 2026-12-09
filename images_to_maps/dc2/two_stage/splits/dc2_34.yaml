@@ -1,0 +1,30 @@
+# Splits for the two-stage procedure on the 34 cached DC2 tracts (fixed 2026-12-08, before any
+# training; diagram: ../plan_splits.png). Every region is a union of tract cells on the mosaic
+# (each mosaic tile belongs to the nearest tract centre whose tile grid covers it).
+#
+# Stage-2 regions: test, val (a buffer band between train and test), train (the rest).
+# Stage-1 NPE folds: NPE k trains on train_k and selects its checkpoint on val_k. A tract's
+# summaries come from an NPE whose fold (train_k + val_k) excludes it; summary_source records
+# which, and load_splits() checks the rules. Tracts in no fold (all test tracts) use NPE A.
+
+tracts: [3632, 3633, 3634, 3635, 3636, 3637, 3638, 3639, 3640, 3641, 3642,
+         3826, 3827, 3828, 3829, 3830, 3831, 3832, 3833, 3834, 3835, 3836,
+         4023, 4024, 4025, 4026, 4027, 4028, 4029, 4030, 4031, 4032, 4033, 4034]
+
+regions:
+  test: [3640, 3641, 3642, 3834, 3835, 3836, 4032, 4033, 4034]
+  val: [3639, 3833, 4031]
+  train: [3632, 3633, 3634, 3635, 3636, 3637, 3638,
+          3826, 3827, 3828, 3829, 3830, 3831, 3832,
+          4023, 4024, 4025, 4026, 4027, 4028, 4029, 4030]
+
+npe_folds:
+  A:
+    train: [3632, 3633, 3634, 3635, 3636, 3826, 3827, 3829, 4023, 4024, 4025, 4026]
+    val: [3828]
+  B:
+    train: [3637, 3638, 3639, 3830, 3831, 3833, 4027, 4028, 4029, 4030, 4031]
+    val: [3832]
+
+# NPE whose summaries each tract gets: fold-A tracts from B, fold-B tracts from A, the rest from A.
+default_summary_source: A

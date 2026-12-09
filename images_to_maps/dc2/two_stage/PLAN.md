@@ -1,0 +1,297 @@
+# Two-stage flow matching for DC2: implementation plan (revised 2026-12-08)
+
+Goal: make the two-stage procedure an official part of `images_to_maps`, trained and evaluated on
+one aligned sky grid ("mosaic") covering all cached tracts. Train/val/test become sky regions, and
+metrics reach scales larger than a tract.
+
+1. **Stage 1, cross-fitted NPE.** The paper's mean-field NPE is trained twice, once on each of two
+   tract folds. Every tract's per-tile summaries (mean, log SD) come from an NPE whose fold
+   excludes that tract.
+2. **Stage 2, field flow.** A conditional flow-matching velocity network is trained on the mosaic
+   of out-of-fold summaries, in random windows from the train region. It is validated on the val
+   band and evaluated on the test region, which is sampled in one network pass.
+
+**Conventions**
+- Training and sampling use a LightningModule, a LightningDataModule and Hydra YAML configs
+  (`instantiate`, ModelCheckpoint/TensorBoardLogger), run through `images_to_maps/dc2/train.py`.
+- Training length is counted in epochs.
+- Nothing is committed without approval.
+
+**Decisions taken:** the 34 currently cached tracts, no more; 2 NPE folds, 30 epochs each, with the
+smaller local NPE architecture (section 4);
+the pilot code moves to `two_stage/pilot/`; the splits in `plan_splits.png`.
+
+## 0. Facts this plan rests on
+
+**DC2 sky map: what the papers say**
+- 2010.05926 §VII.1:
+  - Tracts and patches use LSST's "Rings" sky map, per DRN §4.1.1.
+  - Each tract is 7 × 7 patches of 4100 × 4100 px at 0.2″, with patches overlapping by 100 px.
+  - Tracts are about 1.6° squares, all patches in a tract share one WCS, and tracts overlap their
+    neighbours by at least 1′.
+- DRN §2.1: the WFD footprint is about 300 deg², centred at RA 61.863°, Dec −35.790°.
+- Neither paper states the tract projection or orientation, so these come from the coadd FITS
+  headers.
+
+**What the coadd headers show** (e.g. tract 3834)
+- **Projection and orientation:**
+  - `RA---TAN`/`DEC--TAN`, with CRVAL at the tract centre and CRPIX = (14000, 14000), the centre
+    of a 28000-px tract (7 patches × a 4000-px stride).
+  - CD = diag(−0.2″, +0.2″) with no rotation terms. So each tract is a gnomonic projection about
+    its own centre, with +y north at the centre and +x toward decreasing RA.
+- **Ring layout:**
+  - Ring centres are spaced 1.48763° in Dec, exactly 180°/121 (a rings sky map with 120 rings).
+  - Within a ring, tracts are spaced evenly in RA: 1.865°, 1.827° and 1.791° for the three
+    cached rings.
+  - Because every tract is north-up at its own centre, grids of neighbouring tracts are rotated
+    relative to each other. This is meridian convergence: 1.1° within a ring and 0.2–0.9°
+    between rings.
+
+**Our tile grid on each tract**
+- 108 × 108 tiles of 256 px, covering tract pixels [0, 27648) in both axes. Tile (r, c) is
+  centred at (256c + 127.5, 256r + 127.5); row 0 is south.
+- Measured overlaps of these tile grids: about 6 tile columns within a ring and about 4 rows
+  between rings. The union of tract cells has no gaps.
+
+**Other facts**
+- The tile `ra`/`dec` stored in the caches are galaxy-averaged, so all geometry uses the WCS.
+- The stage-2 network is fully convolutional, with per-tile LayerNorm and no spatial statistics.
+  It runs on maps of any size, and its conditioning has 24 summary channels plus valid and
+  summaries-present channels.
+- NPE cost: about 0.1 GPU-hours per tract-epoch, from the 4-tract runs (40–66 h for 100 epochs).
+- Lessons from the multi-tract study (`results/dc2/two_stage/multitract/RESULTS.md`):
+  - Stage 2 must see out-of-fold summaries.
+  - The 4-tract NPE was much better calibrated on its own training tracts (error/SD variance
+    ratio 1.06–1.24) than elsewhere (1.2–2.75).
+  - The large arm overfit after about 17k steps.
+  - Prior draws must not share a seed across regions.
+
+## 1. Sky grid (`images_to_maps/dc2/mosaic.py`)
+
+**Projection:** Lambert azimuthal equal-area (ZEA) centred on the DC2 WFD centre (61.863°,
+−35.790°). One grid covers all of DC2.
+- Tile areas are exact everywhere.
+- Measured distortion: N/E scale 1.002/0.998 at the ends of the cached strip, and 1.001/0.999 at
+  the far corner of the WFD.
+
+**Pitch:** 0.8533′ (51.2″ = 256 px), as now.
+
+**Orientation:** the same convention as the tracts: +y north and +x toward decreasing RA at the
+projection centre. Existing D4 and shear-sign conventions carry over unchanged.
+
+**Shear frame:** γ_grid = γ_radec · e^{−2iψ}, where ψ is the angle of local north from +y.
+- Measured ψ is ±5.5–6.0° at the strip ends; up to 8° at the WFD corners. Leaving it out would
+  mix the components by up to about 20%.
+- Applied to truth shear and to the NPE shear summary channels.
+- Within a single tract, ψ is at most about 0.5°, which is why per-tract work could ignore it.
+
+**Ownership:** each grid tile is owned by the nearest tract centre among the tracts whose tile
+grid covers it (LSST-style inner cells). Every split region is a union of tract cells.
+
+**Module contents:** `MosaicGrid` (projection, extent, pixel↔sky, ψ), tract WCS loading from the
+r-band patch `0,0` header (as in `generate_dc2_cache.tract_grid`), tract↔grid maps, and the
+ownership map.
+
+## 2. Truth on the mosaic
+
+Truth is binned directly on the grid from the galaxy catalog parquet. There is no interpolation.
+The rules are the cache's:
+- `truth_type == 1`, matched cosmoDC2 id, deduplicated with `is_unique_truth_entry`;
+- plain per-tile means of `convergence`, `shear_1`, `shear_2`;
+- true-z bin edges [0, 0.763, 1.120, 1.593].
+
+Shear is rotated to the grid frame, and per-tile counts are kept.
+
+**Gates:**
+1. Per tract, mosaic-truth convergence spectra agree with the native cached truth.
+2. Shear frame and sign check: Kaiser–Squires of the mosaic truth κ, correlated against the
+   grid-frame truth γ, both near the strip ends and in the centre. Correlation must be high
+   everywhere with the rotation applied, and lower without it at the ends. This confirms the
+   direction and sign of ψ empirically rather than by assumption.
+
+## 3. Splits (recorded in `two_stage/splits/dc2_34.yaml` before any training)
+
+As in `plan_splits.png`:
+
+| Region | Tracts |
+|---|---|
+| Test (9) | 3640–3642, 3834–3836, 4032–4034 |
+| Stage-2 val band (3) | 3639, 3833, 4031 |
+| Stage-2 train (22) | the rest |
+
+NPE folds over the 25 non-test tracts:
+
+| Fold | Tracts |
+|---|---|
+| A (13) | 3632–3636, 3826–3829, 4023–4026 |
+| B (12) | 3637–3639, 3830–3833, 4027–4031 |
+
+**General rule, which also covers uneven folds.** Each NPE `k` has a fold made of `train_k` and
+`val_k` tracts.
+- A tract's summaries must come from an NPE whose fold excludes it.
+- Tracts in no fold, including all test tracts, take summaries from one designated NPE (NPE_A).
+  So test summaries and most training summaries come from the same network.
+
+The splits file lists `train_k`, `val_k` and the tract→NPE source map explicitly. Uneven folds,
+your suggestion, are then a change to the splits file, not to code. For example, each NPE trains
+on about 6 tracts, and the remaining non-test tracts get NPE_A summaries.
+
+**Default: even folds.** More training tracts per NPE should give better and more uniformly
+calibrated summaries; the 4-tract NPE's train vs held-out calibration gap is the warning. The
+cost depends on tract-epochs, so uneven folds save time only if epochs are not increased to
+compensate.
+
+**NPE val (checkpoint selection):** one tract inside each NPE's own fold, proposed 3828 for A and
+3832 for B. It never comes from a tract that NPE will summarize.
+
+**Overlap rule (no truth leakage through tract overlaps).** Neighbouring tracts overlap, so the
+same sky, and the same galaxies' truth, appears in two tracts.
+- Measured on the mosaic: about 980 tiles owned by each fold lie inside the other fold's tract
+  grids, and 831 test-owned tiles lie inside fold-B tract grids.
+- Without a rule, NPE_A would train on truth for tiles whose summaries it later provides, and
+  NPE_B would train on test-region truth.
+- So NPE_k trains and validates only on crops whose 4 × 4 interior tiles are all owned, on the
+  mosaic, by fold-k tracts. Other crops of fold-k tracts are dropped, using the data module's
+  existing `exclude_file_list_path`.
+- Gate: count the tiles in NPE_k's training and val interiors that are owned outside fold k.
+  It must be zero.
+
+## 4. Stage 1: cross-fitted NPE
+
+**Training**
+- `config_train_npe_crossfit.yaml` reads `fold=A|B` from the splits file.
+- Same settings as the paper NPE except the architecture and epochs (decided 2026-12-08): the
+  paper architecture (ch_max 1024, no initial downsample, more up layers) runs out of memory on
+  the local 11 GB GPUs even in 16-bit mixed precision, so the folds use 512 / initial
+  downsample / no extra up layers, the variant of the earlier local runs. About 1 crop/s, so 2.4 h
+  per epoch; `max_epochs` 30 (about 260k steps, twice where a 2-tract run of this architecture
+  peaked; the cosine schedule follows it).
+- Run with `python -m images_to_maps.dc2.train --config-name config_train_npe_crossfit fold=A`.
+  The two folds run in parallel on 2 GPUs, about 2 days. They read the same NFS cache, and the
+  B0 sampling was disk-bound, so check throughput in the first epoch.
+- Before trusting the checkpoint, check the val loss has flattened. If not, extend.
+
+**Summaries**
+- Generalize `cache_npe_summaries.py` to take the tract→checkpoint map from the splits file and
+  write per-tract native summaries as now.
+- Then map onto the mosaic through ownership. Two candidate methods:
+  - **Nearest native tile of the owning tract** (preferred if the check below allows). Values
+    are untouched, so each tile's mean and SD are exactly what the NPE produced. Positions jitter
+    by up to half a tile.
+  - **Area-weighted** average of the owning tract's native tiles. Positions are preserved, but
+    the map is smoothed.
+- Analytic estimates of what each loses:
+  - At ℓ = 3200: nearest keeps a correlation factor of about 0.97; area-weighted keeps about 90%
+    of the summary-mean power.
+  - At ℓ ≈ 8400: about 0.83 versus about 50% (25% for diagonal modes).
+  - Negligible below ℓ ≈ 2000 for both.
+- Shear channels are rotated by ψ. Output: `mosaic_summaries.npz`, recording the source NPE per
+  tile, plus a valid mask carried from the cache's `image_valid_tile_mask`.
+- Fallback, only if the resampling check shows a material loss: warp the coadd images onto the
+  common grid and re-cache before training the NPEs.
+  - Then the NPE tiles are the grid tiles and nothing is resampled.
+  - It costs a re-cache (about 2.8 TB and hours to a day), adds noise correlations and some PSF
+    broadening from a second warp, and needs the NPE re-validated on warped images.
+  - Not planned otherwise.
+
+**Gates**
+1. Out-of-fold calibration (clipped z variance, 90% coverage) is similar in fold A, fold B and
+   test.
+2. Resampling check: power ratio and r(ℓ) of the mosaic NPE means against mosaic truth,
+   compared with native NPE means against native truth, for both methods. Default: nearest
+   native tile, unless it loses clearly more at ℓ ≳ 3000. Record the choice before stage-2
+   training.
+
+## 5. Stage 2 in Lightning/Hydra
+
+**Package `images_to_maps/dc2/two_stage/`:**
+- `field_flow.py`: network, D4 helpers, Standardizer, Kaiser–Squires.
+- `module.py`: `FieldFlowModule(LightningModule)` with:
+  - the flow-matching loss;
+  - EMA weights (`AveragedModel`, updated each batch; validation and checkpoints use EMA);
+  - AdamW with a cosine-per-epoch schedule;
+  - `sample()`.
+- `datamodule.py`: `FieldWindowDataModule(LightningDataModule)`. It takes a list of maps, each
+  with summaries, truth, a valid mask and a region mask.
+  - The mosaic is one map. The Phase 2 per-tract npz files are 30 maps, so the port gate needs no
+    extra code.
+  - The Standardizer is fit on train tiles only.
+  - **Training windows:** random positions; each epoch has a fixed number of windows, about one
+    expected visit per train tile.
+    - A window may overhang the train region. Tiles outside it are marked invalid (no summaries)
+      and are not scored, as the pilot did at tract edges. Train-time and test-time masking then
+      match.
+    - D4 augmentation, and prior dropout 0.3.
+  - **Val:** fixed half-overlapping windows around the val band, with fixed (t, z0) draws. Only
+    val tiles are scored; neighbouring summaries are visible as data, train truth never is.
+- `config_train_field_flow.yaml` with a single arm: 64-tile windows (55′, one-pass reach
+  ℓ ≳ 390), a U-Net with one more level than the pilot large arm so its receptive field is at
+  least 64 tiles. A unit test measures the receptive field from input gradients. Chosen for the about 280-tile test rectangle; larger scales come from chaining
+  the ODE steps. The arm settings stay in config so the size can change later.
+- Checkpoint selection on val loss (the 40-tile arm overfit), with val spread-skill reported.
+  Nothing in training or selection reads test-region truth.
+
+**Pilot code moves to `two_stage/pilot/` unchanged.** Imports in the results notebooks and
+scripts that use it are updated in place, using nbformat for notebooks:
+- `results/dc2/two_stage/{small,large,npe_samples}/notebook`;
+- `multitract/tract_3834/*/notebook`;
+- `multitract/run_phase*_eval.sh`;
+- `prior_boot.py`.
+
+**Port gate:**
+1. On a fixed batch with fixed seeds, the Lightning loss equals the pilot loss.
+2. A short large-arm run on the Phase 2 tract data reproduces the early val curve (best 0.389
+   near step 17k).
+
+## 6. Sampling and evaluation
+
+**Sampling** (`sample_mosaic.py`, Hydra)
+- 200 samples of the test and val regions in one pass, 10 ODE steps.
+- Conditioned on test and val summaries only. Train-region tiles are marked invalid, so
+  memorized training truth cannot reach the test region; the val band is the context margin.
+- Distinct seeds for every region and for prior draws.
+- Shear by zero-padded Kaiser–Squires over the whole sampled region, compared with grid-frame
+  truth.
+
+**Evaluation** (`evaluate_mosaic.py`)
+- The largest rectangle inside the test region, apodized. Measured on the grid: 300 × 243 tiles,
+  4.27° (Dec) × 3.46°, ℓ_f ≈ 84 on the long side.
+- Sampled region (test + val): 4.20° × 4.93°.
+- The pre-registered metrics of the multi-tract study.
+- Bands A, B and C as before, plus **D: ℓ < 234** (beyond a tract).
+- Also scored on 108 × 108 sub-boxes, for direct comparison with Phase 2. This also shows any
+  band-A cost of resampling.
+- **Uncertainties:** spatial-block jackknife for ℓ ≳ 300. Band D has only tens of modes, so it
+  is reported with mode counts and treated as indicative.
+- **Baselines:** B1 (NPE draws from the same summaries); B0 optional.
+- **Pre-registration:** written before any test-region sampling.
+
+## 7. Order of work and gates
+
+1. Move the pilot code and update its references. Write the splits file. Build `mosaic.py` with
+   unit tests:
+   - projection round trip;
+   - ψ against an independent finite-difference estimate;
+   - ownership covers the strip with no gaps;
+   - resampling a constant field returns the constant.
+2. Mosaic truth, then the two truth gates.
+3. Build the NPE exclusion lists (overlap rule) and check the zero-leak gate, then launch the two
+   NPE fold trainings, the long pole (about 2 days). Meanwhile, the Lightning port
+   of stage 2 and its gate, on the existing pilot summaries.
+4. Out-of-fold summaries, mosaic summaries, then the stage-1 gates and the resampling choice.
+5. Train the 64-tile stage-2 arm on the mosaic; select the checkpoint on val.
+6. Pre-register, sample and evaluate the test region, then write `RESULTS.md`.
+
+## Log of implementation (deviations and findings)
+
+- 2026-12-08, step 1: pilot code moved to `two_stage/pilot/` (imports and the checkpoint path
+  updated; pilot tests pass). `mosaic.py` + `test_mosaic.py` (11 tests). The cached tile
+  positions match the WCS tile centres (mean offset < 0.0005 tile).
+- Step 2: the merged catalog of tract 4228 (north of 4026/4027) was missing from
+  `dc2_wl_catalog`; it was built with the cache's own code (`TractCatalogCache`), after which no
+  owned tile is empty. Gates: r(mosaic, native) >= 0.9937 over all tiles of every tract; fitted
+  shear rotation follows psi from +5.4 to -5.4 deg (each block within 0.7 deg).
+- Step 3: the fold rule samples each interior tile at 9 x 9 points including edges and corners
+  (5 x 5 missed corners; the 33 x 33 gate caught 7 tiles). Kept crops: A 9369 (108 dropped), B
+  8552 (196 dropped); zero kept tiles touch sky owned outside their fold. `dc2.py` now allows an
+  empty test split when no test regions are given. NPE folds launched 2026-12-08 20:29 (GPUs 2, 6).

@@ -176,7 +176,13 @@ class LensingDC2DataModule(CachedSimulatedDataModule):
             split: [n for n in file_names if self.split_assignment[n] == split]
             for split in ("train", "val", "test", "buffer")
         }
-        for split in ("train", "val", "test"):
+        # a run with no test regions (e.g. a cross-fitted NPE fold) has an empty test split
+        required = (
+            ("train", "val", "test")
+            if self.split_regions.get("test")
+            else ("train", "val")
+        )
+        for split in required:
             if not by_split[split]:
                 raise ValueError(f"split_regions leave the {split} split empty")
         logging.getLogger("LensingDC2DataModule").info(

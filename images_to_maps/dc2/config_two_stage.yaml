@@ -1,0 +1,30 @@
+# Two-stage flow matching on the DC2 mosaic: shared paths and settings for the build, sampling
+# and evaluation steps (images_to_maps/dc2/two_stage/PLAN.md). Training configs
+# (config_train_npe_crossfit.yaml, config_train_field_flow.yaml) read the same splits file.
+defaults:
+    - _self_
+    - override hydra/job_logging: stdout
+
+hydra:
+    output_subdir: null
+    run:
+        dir: .
+
+paths:
+    dc2: /nfs/turbo/lsa-regier/dc2_nersc
+    dc2_cache: /nfs/turbo/lsa-regier/dc2_wl
+    dc2_catalog: /nfs/turbo/lsa-regier/dc2_wl_catalog
+    two_stage: images_to_maps/dc2/two_stage
+    splits: ${paths.two_stage}/splits/dc2_34.yaml
+    tract_wcs: ${paths.two_stage}/splits/tract_wcs_dc2_34.json
+    output: images_to_maps/results/dc2/two_stage/mosaic
+
+mosaic:
+    ra0: 61.863  # DC2 WFD centre (arXiv:2101.04855, Sec. 2.1)
+    dec0: -35.790
+    margin: 2  # tiles around the union of tract grids
+    redshift_edges: [0.00, 0.762988, 1.120420, 1.592735]  # as surveys.dc2.redshift_quantiles
+
+truth:
+    output: ${paths.output}/mosaic_truth.npz
+    geometry: ${paths.output}/mosaic_geometry.npz
