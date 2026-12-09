@@ -226,6 +226,22 @@ def test_splits(tmp_path):
     p.write_text(yaml.safe_dump(bad))
     with pytest.raises(ValueError, match="partition"):
         load_splits(p)
+    for fit in ([3634, 3637], [3828], []):  # outside train / the val tract / empty
+        bad = dict(
+            d, npe_folds=dict(d["npe_folds"], A=dict(d["npe_folds"]["A"], fit=fit))
+        )
+        p.write_text(yaml.safe_dump(bad))
+        with pytest.raises(ValueError, match="subset of train"):
+            load_splits(p)
+
+
+def test_npe_fit_subsets():
+    s = load_splits(SPLITS)
+    for k, f in s.npe_folds.items():
+        assert len(f["fit"]) == 4 and set(f["fit"]) <= set(f["train"])
+        assert not set(f["fit"]) & set(f["val"])
+    # fold membership, not fit, decides the summary source
+    assert s.summary_source[3632] == "B" and s.summary_source[3637] == "A"
 
 
 def test_regions_are_contiguous_cells(own):

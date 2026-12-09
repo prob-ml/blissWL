@@ -25,6 +25,13 @@ mosaic:
     margin: 2  # tiles around the union of tract grids
     redshift_edges: [0.00, 0.762988, 1.120420, 1.592735]  # as surveys.dc2.redshift_quantiles
 
+npe_folds:
+    # step 3: NPE k validates on every val_crop_stride-th crop row and column of its val tract,
+    # starting at val_crop_offset (stride 3, offset 1: 9 x 9 = 81 of 729 crops), so that both
+    # folds' data fit in the page cache (2026-12-09). Each epoch scores the same crops.
+    val_crop_stride: 3
+    val_crop_offset: 1
+
 truth:
     output: ${paths.output}/mosaic_truth.npz
     geometry: ${paths.output}/mosaic_geometry.npz

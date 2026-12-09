@@ -312,3 +312,16 @@ scripts that use it are updated in place, using nbformat for notebooks:
   342 x 485 tiles; test rectangle 300 x 243 (4.27 x 3.46 deg). With >= 10 modes per bin the
   lowest kept bin is l ~ 207 (12 modes): band D (l < 234) holds one bin, so it is indicative only,
   and its block jackknife is not meaningful (blocks 100 x 81 tiles).
+- NPE folds restarted on 4 fit tracts each (2026-12-09). The full-fold runs (`crossfit_<k>_..._cosine30`,
+  stopped in epoch 0) read ~190 MB/s from NFS together (crops are ~109 MB), 0.7 crops/s each, with
+  the GPUs idle about two thirds of the time: ~4 days. Each fold now trains on `fit` (splits
+  file: A 3634, 3827, 4023, 4025; B 3638, 3831, 4028, 4030; one per declination row plus a
+  second in the north row, spread in RA, none losing crops to the overlap rule) and validates on
+  a 9 x 9 lattice of its val tract's crops (stride 3, offset 1; 81 of 729). Fold membership
+  (train + val), the overlap rule and the summary sources are unchanged. Both folds then read
+  ~653 GB per epoch, which fits the ~700 GB page cache; an LRU simulation of the shuffled
+  epochs gave ~94-100% cache hits from epoch 1 (whole val tracts, 795 GB: ~45%). Gate: 2916
+  fit + 81 val crops per fold, no kept tile on sky owned outside the fold (33 x 33). 40 epochs
+  (`crossfit4_<k>_512_True_False_cosine40`, ~117k steps; a 4-tract run of this architecture
+  peaked at ~50k). Go/no-go in epoch 2: each run >= 1.2 crops/s with NFS reads < ~100 MB/s,
+  else run the folds one after the other.

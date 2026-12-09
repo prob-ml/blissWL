@@ -394,10 +394,21 @@ def load_splits(path: Path) -> Splits:
     flat = [t for v in regions.values() for t in v]
     if sorted(flat) != sorted(tracts):
         raise ValueError("regions must partition the tracts")
+    # a fold is train + val (summarised by the other NPE); NPE k trains on `fit` (default: all
+    # of train), so fold tracts outside fit are never read by NPE k
     folds = {
-        k: {"train": [int(t) for t in f["train"]], "val": [int(t) for t in f["val"]]}
+        k: {
+            "train": [int(t) for t in f["train"]],
+            "val": [int(t) for t in f["val"]],
+            "fit": [int(t) for t in f.get("fit", f["train"])],
+        }
         for k, f in d["npe_folds"].items()
     }
+    for k, f in folds.items():
+        if not f["fit"] or not set(f["fit"]) <= set(f["train"]):
+            raise ValueError(f"NPE fold {k}: fit must be a non-empty subset of train")
+        if len(set(f["fit"])) != len(f["fit"]):
+            raise ValueError(f"NPE fold {k}: duplicate fit tracts")
     members = [t for f in folds.values() for t in f["train"] + f["val"]]
     if len(set(members)) != len(members):
         raise ValueError("NPE folds overlap")

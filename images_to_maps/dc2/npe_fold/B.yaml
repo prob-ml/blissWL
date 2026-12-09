@@ -4,18 +4,11 @@ npe_fold_name: B
 surveys:
   dc2:
     tracts:
-    - 3637
     - 3638
-    - 3639
-    - 3830
     - 3831
     - 3832
-    - 3833
-    - 4027
     - 4028
-    - 4029
     - 4030
-    - 4031
     split_regions:
       test: null
       val:

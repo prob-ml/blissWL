@@ -2,8 +2,9 @@
 
 For each fold k, every interior tile of every crop that fold k keeps is re-tested at a 33 x 33
 lattice of points; all points must lie on mosaic tiles owned by fold-k tracts or by no tract.
-Also checks that every excluded file name exists in the crop cache, and that the generated fold
-configs match the splits file.
+Also checks that every excluded file name exists in the crop cache, that the generated fold
+configs match the splits file (fit + val tracts), and the kept crop counts: NPE k reads no fold
+tract outside fit + val, and keeps exactly the val-lattice crops of its val tracts.
 
 Usage (from the repo root)::
 
@@ -23,6 +24,7 @@ from images_to_maps.dc2.mosaic import MosaicGrid, load_splits, load_tract_wcs
 from images_to_maps.dc2.two_stage.make_npe_folds import (
     CROPS,
     crop_interior_tiles,
+    on_val_lattice,
     tile_owners,
 )
 
@@ -36,9 +38,13 @@ def main(cfg: DictConfig) -> None:
     geo = np.load(cfg.truth.geometry)
     grid, owner = MosaicGrid.from_json(geo["grid"]), geo["owner"]
     cached = set(os.listdir(cfg.paths.dc2_cache))
+    stride, offset = (
+        int(cfg.npe_folds.val_crop_stride),
+        int(cfg.npe_folds.val_crop_offset),
+    )
     ok = True
     for k, fold in splits.npe_folds.items():
-        tracts = fold["train"] + fold["val"]
+        tracts = fold["fit"] + fold["val"]
         group = yaml.safe_load(
             (Path(cfg.paths.two_stage).parent / "npe_fold" / f"{k}.yaml").read_text()
         )
@@ -65,14 +71,21 @@ def main(cfg: DictConfig) -> None:
                 sorted(missing)[:3],
             )
             ok = False
-        allowed = set(tracts) | {-1}
-        bad_tiles = n_tiles = 0
+        allowed = set(fold["train"] + fold["val"]) | {-1}
+        bad_tiles = n_tiles = n_fit = n_val = 0
         for t in tracts:
             for cr in range(CROPS):
                 for cc in range(CROPS):
                     name = f"tract_{t}_crop_{cr:02d}_{cc:02d}_size_1.pt"
                     if name in excluded:
                         continue
+                    if t in fold["val"]:
+                        n_val += 1
+                        if not on_val_lattice(cr, cc, stride, offset):
+                            LOGGER.error("kept val crop %s is off the lattice", name)
+                            ok = False
+                    else:
+                        n_fit += 1
                     if name not in cached:
                         LOGGER.error("kept crop %s is not in the cache", name)
                         ok = False
@@ -81,9 +94,18 @@ def main(cfg: DictConfig) -> None:
                     bad = ~np.isin(own, list(allowed)).all(1)  # per interior tile
                     bad_tiles += int(bad.sum())
                     n_tiles += len(rows)
+        lattice = len(range(offset, CROPS, stride)) ** 2 * len(fold["val"])
+        if n_val != lattice:
+            LOGGER.error(
+                "fold %s: %d val crops kept, lattice has %d", k, n_val, lattice
+            )
+            ok = False
         LOGGER.info(
-            "fold %s: kept interior tiles %d, touching sky owned outside the fold: %d; excluded crops %d",
+            "fold %s: %d fit crops, %d val crops; kept interior tiles %d, touching sky owned "
+            "outside the fold: %d; excluded crops %d",
             k,
+            n_fit,
+            n_val,
             n_tiles,
             bad_tiles,
             len(excluded),
