@@ -28,3 +28,40 @@ mosaic:
 truth:
     output: ${paths.output}/mosaic_truth.npz
     geometry: ${paths.output}/mosaic_geometry.npz
+
+summaries:
+    # step 4: out-of-fold NPE summaries per tract (cache_npe_summaries) and on the mosaic
+    # (build_mosaic_summaries). Set the fold checkpoints once the NPE folds are trained.
+    checkpoints:
+        A: ???
+        B: ???
+    tracts: null  # all tracts of the splits file
+    native_dir: ${paths.output}/npe_summaries
+    native_dirs: [ "${summaries.native_dir}" ]  # read by build_mosaic_summaries / check_npe_summaries
+    # area: the dry run on the paper-NPE summaries (2026-12-08) kept r(l) of the NPE mean at
+    # 0.99-1.00 of native at every l (a fixed smoothing: power 0.61 of native at l ~ 7400), while
+    # nearest lost r (0.84 at l ~ 7400); rechecked on the cross-fitted summaries before stage 2
+    resample: area
+    output: ${paths.output}/mosaic_summaries.npz
+
+sample:
+    # step 6: samples over the val and test regions (sample_mosaic)
+    checkpoint: ???
+    output: ???
+    n_samples: 200
+    n_steps: 10
+    batch: 4
+    seed: 20261208  # posterior; use a different seed for prior=true
+    prior: false
+
+evaluate:
+    # step 6: scores on the test rectangle (evaluate_mosaic); models: {name: sample file}
+    models: {}
+    npe_baseline: B1  # independent NPE draws from the same summaries (null to skip)
+    n_npe: 200
+    npe_seed: 0
+    compare: []  # [[X, Y], ...] band statistics D(X vs Y)
+    n_bins: 14  # from the rectangle's fundamental (~84) to 2/3 Nyquist
+    min_modes: 10
+    blocks: 3  # jackknife blocks per side
+    output: ???

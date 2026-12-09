@@ -1,0 +1,8 @@
+# @package maps
+# The pilot's Phase 2 per-tract summaries (paper NPE on the 30 tracts), train/val tracts of
+# two_stage_eval/phase2 (for the port check).
+_target_: images_to_maps.dc2.two_stage.datamodule.load_tract_maps
+summaries_dir: /nfs/turbo/lsa-regier/scratch/twhit/two_stage_eval/npe_summaries
+regions:
+    train: [3632, 3633, 3634, 3635, 3636, 3637, 3638, 3639, 3826, 3827, 3830, 3831, 3832, 4023, 4024, 4025, 4028, 4029, 4030]
+    val: [3640, 3833, 4031]

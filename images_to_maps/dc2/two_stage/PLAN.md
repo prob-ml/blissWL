@@ -295,3 +295,20 @@ scripts that use it are updated in place, using nbformat for notebooks:
   (5 x 5 missed corners; the 33 x 33 gate caught 7 tiles). Kept crops: A 9369 (108 dropped), B
   8552 (196 dropped); zero kept tiles touch sky owned outside their fold. `dc2.py` now allows an
   empty test split when no test regions are given. NPE folds launched 2026-12-08 20:29 (GPUs 2, 6).
+- Stage 2 port (Lightning/Hydra): `datamodule.py`, `module.py`, `config_train_field_flow.yaml`
+  (map source as the `field_flow_maps` config group), `config_train_field_flow_portcheck.yaml`.
+  Tests (`test_field_flow_port.py`): windows, val set and Standardizer identical to the pilot on
+  real summary files; loss bit-identical; lr schedule equal to the pilot's. An epoch is 1000 steps
+  (`limit_train_batches`), as the pilot's evaluation interval. Measured receptive fields (input
+  gradients at the centre): 3-level U-Net 273 tiles (90% of the gradient within 93), 4-level
+  (the 64-tile arm, 21.5M params) at least 512 (90% within 159); both exceed their training
+  windows, as the pilot large arm did.
+- Resampling choice (dry run on the paper-NPE summaries): area-weighted keeps r(l) of the NPE mean
+  at 0.99-1.00 of native at every l (a fixed smoothing; power 0.90 at l 3300, 0.61 at 7400), while
+  nearest loses correlation (0.97 at 3300, 0.84 at 7400) with power kept. Correlation is the
+  information stage 2 can use, so the default is now `area`; rechecked on the cross-fitted
+  summaries.
+- Sampling/evaluation dry run (port-check checkpoint, paper-NPE mosaic summaries): sampled box
+  342 x 485 tiles; test rectangle 300 x 243 (4.27 x 3.46 deg). With >= 10 modes per bin the
+  lowest kept bin is l ~ 207 (12 modes): band D (l < 234) holds one bin, so it is indicative only,
+  and its block jackknife is not meaningful (blocks 100 x 81 tiles).

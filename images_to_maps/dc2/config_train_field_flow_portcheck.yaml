@@ -1,0 +1,22 @@
+# Port check for the Lightning field flow (two_stage/PLAN.md, step 3): the pilot's Phase 2
+# large arm (40-tile windows, 3 levels) on the Phase 2 per-tract summaries, train/val tracts as
+# in two_stage_eval/phase2. Its val curve should match the pilot's (best 0.3887 near 17k steps).
+#
+#   python -m images_to_maps.dc2.train --config-name config_train_field_flow_portcheck
+---
+defaults:
+    - config_train_field_flow
+    - override field_flow_maps: phase2_tracts
+    - _self_
+
+arm:
+    window: 40
+    levels: 3
+    base_c: 64
+    blocks_per_level: 2
+    max_mult: 4
+
+train:
+    trainer:
+        logger:
+            version: portcheck_phase2_large
