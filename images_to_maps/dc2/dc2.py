@@ -105,6 +105,7 @@ class LensingDC2DataModule(CachedSimulatedDataModule):
         tracts: List[int] | None = None,
         split_regions: dict | None = None,
         train_buffer_crops: int = 0,
+        seed: int = 0,  # crop shuffle order (seed + epoch)
         **kwargs,
     ):
         super().__init__(
@@ -116,6 +117,7 @@ class LensingDC2DataModule(CachedSimulatedDataModule):
             nontrain_transforms=[],
             subset_fraction=None,
             shuffle_file_order=shuffle_file_order,
+            seed=seed,
             splits_type=splits_type,
             exclude_file_list_path=exclude_file_list_path,
         )

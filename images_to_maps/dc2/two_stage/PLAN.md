@@ -325,3 +325,15 @@ scripts that use it are updated in place, using nbformat for notebooks:
   (`crossfit4_<k>_512_True_False_cosine40`, ~117k steps; a 4-tract run of this architecture
   peaked at ~50k). Go/no-go in epoch 2: each run >= 1.2 crops/s with NFS reads < ~100 MB/s,
   else run the folds one after the other.
+  (The go/no-go was dropped at the user's request: both folds run to the end regardless.)
+- Restart 2026-12-09 (user's settings): 3 fit tracts per fold, drawn at random (default_rng(42),
+  one per declination row among fold train tracts losing no crops to the overlap rule): A 3632,
+  3827, 4024; B 3638, 3831, 4029. Whole val tract (729 crops). 80 epochs, lr 1e-4 cosine to 1e-6
+  (as the paper run), seed 42 for weights/augmentation/workers and for the crop shuffle
+  (`dc2.py` now forwards `seed` to the data module; default 0 as before). Both folds read
+  ~636 GB per epoch, within the page cache. Gate: 2187 fit + 729 val crops per fold, none on
+  sky owned outside the fold. Runs `crossfit3_<k>_512_True_False_cosine80`. The 4-tract runs
+  (crossfit4_<k>_..._cosine40) were stopped at epochs 36/35; their best checkpoints are kept.
+  At their best, NPE A's shear MSE was ~1.05 of the zero baseline on both val tracts and NPE B's
+  ~0.80-0.84 (cross-evaluated); A also fit its own training crops ~1.8 nats worse, across all
+  its tracts, so A under-trained rather than drew harder data.

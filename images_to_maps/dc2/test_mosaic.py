@@ -238,7 +238,7 @@ def test_splits(tmp_path):
 def test_npe_fit_subsets():
     s = load_splits(SPLITS)
     for k, f in s.npe_folds.items():
-        assert len(f["fit"]) == 4 and set(f["fit"]) <= set(f["train"])
+        assert len(f["fit"]) == 3 and set(f["fit"]) <= set(f["train"])
         assert not set(f["fit"]) & set(f["val"])
     # fold membership, not fit, decides the summary source
     assert s.summary_source[3632] == "B" and s.summary_source[3637] == "A"

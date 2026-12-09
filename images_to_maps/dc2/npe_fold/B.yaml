@@ -7,8 +7,7 @@ surveys:
     - 3638
     - 3831
     - 3832
-    - 4028
-    - 4030
+    - 4029
     split_regions:
       test: null
       val:

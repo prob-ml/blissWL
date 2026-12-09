@@ -18,19 +18,20 @@ regions:
           3826, 3827, 3828, 3829, 3830, 3831, 3832,
           4023, 4024, 4025, 4026, 4027, 4028, 4029, 4030]
 
-# fit: the tracts NPE k actually trains on (2026-12-09, before any fold finished training: the
-# full folds were NFS-bound at ~0.7 crops/s; four tracts per fold, plus the val tract, fit in the
-# page cache). Chosen by rule: one per declination row plus a second in the north row, spread in
-# RA, none losing crops to the overlap rule. Fold membership (train + val), and so which NPE
-# summarises each tract, is unchanged.
+# fit: the tracts NPE k actually trains on, so that both folds' data (fit + whole val tract) fit
+# in the page cache; the full folds were NFS-bound at ~0.7 crops/s. Drawn 2026-12-09 at random
+# (numpy default_rng(42)), one per declination row, from the fold's train tracts that lose no
+# crops to the overlap rule (A: south 3632-3635, middle 3826-3827, north 4023-4025; B: 3638,
+# 3831, 4028-4030). Fold membership (train + val), and so which NPE summarises each tract, is
+# unchanged.
 npe_folds:
   A:
     train: [3632, 3633, 3634, 3635, 3636, 3826, 3827, 3829, 4023, 4024, 4025, 4026]
-    fit: [3634, 3827, 4023, 4025]
+    fit: [3632, 3827, 4024]
     val: [3828]
   B:
     train: [3637, 3638, 3639, 3830, 3831, 3833, 4027, 4028, 4029, 4030, 4031]
-    fit: [3638, 3831, 4028, 4030]
+    fit: [3638, 3831, 4029]
     val: [3832]
 
 # NPE whose summaries each tract gets: fold-A tracts from B, fold-B tracts from A, the rest from A.

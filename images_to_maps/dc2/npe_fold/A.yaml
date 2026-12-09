@@ -4,11 +4,10 @@ npe_fold_name: A
 surveys:
   dc2:
     tracts:
-    - 3634
+    - 3632
     - 3827
     - 3828
-    - 4023
-    - 4025
+    - 4024
     split_regions:
       test: null
       val:

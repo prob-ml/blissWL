@@ -27,10 +27,10 @@ mosaic:
 
 npe_folds:
     # step 3: NPE k validates on every val_crop_stride-th crop row and column of its val tract,
-    # starting at val_crop_offset (stride 3, offset 1: 9 x 9 = 81 of 729 crops), so that both
-    # folds' data fit in the page cache (2026-12-09). Each epoch scores the same crops.
-    val_crop_stride: 3
-    val_crop_offset: 1
+    # starting at val_crop_offset. Stride 1, offset 0: the whole val tract (729 crops); with
+    # three fit tracts per fold both folds' data still fit in the page cache (2026-12-09).
+    val_crop_stride: 1
+    val_crop_offset: 0
 
 truth:
     output: ${paths.output}/mosaic_truth.npz
