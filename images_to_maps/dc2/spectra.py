@@ -51,6 +51,59 @@ def log_edges_with_min_width(
     return np.array(edges)
 
 
+def adaptive_edges(
+    ny: int,
+    nx: int,
+    min_modes: int = 20,
+    min_ratio: float = 1.1,
+    tile_slen_arcmin: float = TILE_SLEN_ARCMIN,
+) -> np.ndarray:
+    """Bin edges covering every Fourier mode from the lowest to the Nyquist multipole, as many bins as allowed.
+
+    Bins are built upward from just below the lowest non-zero mode of the ``(ny, nx)`` grid. Each
+    bin is the narrowest that (i) holds at least ``min_modes`` Fourier modes (counted on the full
+    FFT grid, so a mode and its mirror image count as two), (ii) is at least one fundamental
+    multipole wide (the spacing of the Fourier grid along the longer side) and (iii) has
+    upper / lower edge at least ``min_ratio``. A last bin that cannot meet these before the
+    Nyquist multipole is merged into the one below. Modes beyond the Nyquist multipole (the
+    corners of the Fourier grid) are not used.
+    """
+    if min_modes < 1 or min_ratio <= 1:
+        raise ValueError("need min_modes >= 1 and min_ratio > 1")
+    slen = tile_slen_arcmin * np.pi / (180.0 * 60.0)
+    kx = np.fft.fftfreq(nx, d=slen) * 2 * np.pi
+    ky = np.fft.fftfreq(ny, d=slen) * 2 * np.pi
+    nyquist = np.pi / slen
+    fundamental = 2 * np.pi / (max(ny, nx) * slen)
+    ell = np.sort(np.hypot(*np.meshgrid(kx, ky)).ravel())
+    top = nyquist * (1 + 1e-9)  # the last bin includes modes at the Nyquist multipole
+    ell = ell[(ell > 0) & (ell < top)]
+    edges = [ell[0] * (1 - 1e-9)]
+    while True:
+        lo = edges[-1]
+        hi = max(lo * min_ratio, lo + fundamental)
+        if hi < top:  # widen to the min_modes-th mode above lo, if hi does not reach it
+            first = np.searchsorted(ell, lo, side="left")
+            if first + min_modes > ell.size:
+                hi = top
+            else:
+                hi = max(hi, ell[first + min_modes - 1] * (1 + 1e-9))
+        if hi >= top:
+            n_last = ell.size - np.searchsorted(ell, lo, side="left")
+            ok = (
+                n_last >= min_modes
+                and top - lo >= fundamental
+                and top / lo >= min_ratio
+            )
+            if ok or len(edges) == 1:
+                edges.append(top)
+            else:
+                edges[-1] = top  # merge into the bin below
+            break
+        edges.append(hi)
+    return np.array(edges)
+
+
 class TileSpectra:
     """Multipole bins and spectrum estimators for an ``(ny, nx)`` tile map.
 
@@ -60,8 +113,9 @@ class TileSpectra:
     ``n_bins`` log-spaced bins from ``ell_min`` to ``ell_max``, none narrower
     than ``min_width`` (default: the fundamental multipole, the spacing of the
     Fourier grid): where log spacing would give narrower bins, at low ell, the
-    bins are ``min_width`` wide instead. Either way, bins with fewer than
-    ``min_modes_per_bin`` Fourier modes are dropped.
+    bins are ``min_width`` wide instead. Or pass the bin edges themselves as
+    ``ell_edges`` (e.g. from ``adaptive_edges``). In every case, bins with fewer
+    than ``min_modes_per_bin`` Fourier modes are dropped.
     """
 
     def __init__(
@@ -75,6 +129,7 @@ class TileSpectra:
         ell_max: float | None = None,
         n_bins: int | None = None,
         min_width: float | None = None,
+        ell_edges: np.ndarray | None = None,
     ):
         self.ny, self.nx = ny, nx
         self.tile_slen_rad = tile_slen_arcmin * np.pi / (180.0 * 60.0)
@@ -88,7 +143,15 @@ class TileSpectra:
         self.ell_nyquist = np.pi / self.tile_slen_rad
 
         custom = (ell_min, ell_max, n_bins)
-        if all(v is None for v in custom):
+        if ell_edges is not None:
+            if any(v is not None for v in (*custom, min_width)):
+                raise ValueError("pass ell_edges alone")
+            self.ell_edges = np.asarray(ell_edges, dtype=float)
+            if self.ell_edges.ndim != 1 or len(self.ell_edges) < 2:
+                raise ValueError("ell_edges must hold at least two edges")
+            if not (self.ell_edges[0] > 0 and np.all(np.diff(self.ell_edges) > 0)):
+                raise ValueError("ell_edges must be positive and increasing")
+        elif all(v is None for v in custom):
             if min_width is not None:
                 raise ValueError("min_width needs ell_min, ell_max and n_bins")
             self.ell_edges = np.logspace(

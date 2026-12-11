@@ -84,7 +84,9 @@ evaluate:
     n_npe: 200
     npe_seed: 0
     compare: []  # [[X, Y], ...] band statistics D(X vs Y)
-    n_bins: 14  # from the rectangle's fundamental (~84) to 2/3 Nyquist
-    min_modes: 10
+    # l bins (spectra.adaptive_edges): every mode from the rectangle's fundamental (~84) to Nyquist;
+    # each bin >= min_modes modes, >= one fundamental wide, upper / lower edge >= min_ratio
+    min_modes: 20
+    min_ratio: 1.1
     blocks: 3  # jackknife blocks per side
     output: ???

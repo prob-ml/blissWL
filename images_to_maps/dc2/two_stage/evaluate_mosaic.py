@@ -11,8 +11,11 @@ whole sampled box, zero on invalid tiles, compared with the grid-frame true shea
   truth-mean tm, residual res = P(truth - mean), spread spr = P(sample - mean) (S+1)/(S-1);
 * metrics: power ratio ss/tt, spread-skill res/spr, r of samples ts/sqrt(ss tt), r of the mean,
   mean power ratio mm/tt;
-* l bins: ``n_bins`` log bins from the rectangle's fundamental to 2/3 Nyquist (bins narrower than
-  the fundamental widened), kept if they hold >= ``min_modes`` modes;
+* l bins: ``spectra.adaptive_edges`` (the results notebooks' bins): every mode from the
+  rectangle's fundamental to the Nyquist multipole, each bin with >= ``min_modes`` modes, at
+  least one fundamental wide and with edge ratio >= ``min_ratio``. Metrics are reported on all
+  bins; band statistics use the bins centred below 2/3 Nyquist (``keep``): above it the true maps
+  have almost no power and the ratios depend on the taper;
 * uncertainty: leave-one-block-out jackknife over ``blocks`` x ``blocks`` sub-rectangles (each
   scored on the same l bins; bins below a block's fundamental get no SE);
 * tract-sized check: the disjoint 108 x 108 boxes in the rectangle with the multi-tract study's
@@ -34,7 +37,7 @@ import hydra
 import numpy as np
 from omegaconf import DictConfig
 
-from images_to_maps.dc2.spectra import TileSpectra
+from images_to_maps.dc2.spectra import TileSpectra, adaptive_edges
 from images_to_maps.dc2.two_stage.datamodule import TEST
 from images_to_maps.dc2.two_stage.field_flow import shear_from_kappa
 
@@ -226,9 +229,10 @@ def main(cfg: DictConfig) -> None:
     r0, r1, c0, c1 = largest_rectangle(region == TEST)
     ny, nx = r1 - r0, c1 - c0
     rect = (r0, r1, c0, c1)
-    full0 = TileSpectra(ny, nx)
-    ell_min, ell_max = full0.ell_fundamental, 2 * full0.ell_nyquist / 3
-    sp_full = spectra_grid(ny, nx, ell_min, ell_max, int(e.n_bins), ell_min)
+    # the bins of the results notebooks: every mode from the fundamental to the Nyquist multipole,
+    # each bin with >= min_modes modes, >= one fundamental wide, edge ratio >= min_ratio
+    edges = adaptive_edges(ny, nx, int(e.min_modes), float(e.min_ratio))
+    sp_full = TileSpectra(ny, nx, ell_edges=edges, min_modes_per_bin=1)
     nb = int(e.blocks)
     rb, cb = (
         np.linspace(r0, r1, nb + 1).astype(int),
@@ -246,7 +250,9 @@ def main(cfg: DictConfig) -> None:
         blocks = [
             (rb[i], rb[i + 1], cb[j], cb[j + 1]) for i in range(nb) for j in range(nb)
         ]
-    sp_block = spectra_grid(bh, bw, ell_min, ell_max, int(e.n_bins), ell_min)
+    # the same edges on the jackknife blocks; bins below a block's fundamental hold no block modes
+    sp_block = TileSpectra(bh, bw, ell_edges=edges, min_modes_per_bin=1)
+    block_modes = sp_block.mode_counts > 0
     boxes = [
         (
             r0 + i * TRACT_BOX,
@@ -267,7 +273,10 @@ def main(cfg: DictConfig) -> None:
         b0.ell_fundamental,
     )
     ell = sp_full.ell_centers_all
-    keep = sp_full.mode_counts >= int(e.min_modes)
+    keep = (sp_full.mode_counts >= int(e.min_modes)) & (
+        ell < 2 * sp_full.ell_nyquist / 3
+    )
+    keep_se = keep & block_modes  # bins whose block spectra exist (jackknife SEs)
     keep_box = sp_box.mode_counts * len(boxes) >= int(e.min_modes)
     LOGGER.info(
         "test rectangle rows %d-%d cols %d-%d (%d x %d tiles); %d blocks of %d x %d; %d tract-sized boxes",
@@ -289,6 +298,7 @@ def main(cfg: DictConfig) -> None:
         "ell": ell.tolist(),
         "mode_counts": sp_full.mode_counts.tolist(),
         "keep": keep.tolist(),
+        "keep_se": keep_se.tolist(),
         "ell_box": sp_box.ell_centers_all.tolist(),
         "keep_box": keep_box.tolist(),
         "metrics": {},
@@ -340,7 +350,7 @@ def main(cfg: DictConfig) -> None:
                     d, n_bins = band_stat(tx, ty, ell, keep, band)
 
                     se = [
-                        band_jackknife(bx[b], by[b], metric, ell, keep, band)
+                        band_jackknife(bx[b], by[b], metric, ell, keep_se, band)
                         for b in range(4)
                     ]
                     report["bands"][f"{x} vs {y}|{field}|{metric}|{band}"] = {

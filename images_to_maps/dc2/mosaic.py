@@ -170,6 +170,13 @@ class MosaicGrid:
         w.wcs.set()
         return w
 
+    def window_wcs(self, row0: int = 0, col0: int = 0) -> WCS:
+        """The WCS of the sub-array starting at mosaic (row0, col0): for sky-coordinate axes."""
+        w = self.wcs.deepcopy()
+        w.wcs.crpix = self.wcs.wcs.crpix - np.array([col0, row0])
+        w.wcs.set()
+        return w
+
     def world_to_grid(self, ra, dec):
         """Fractional (row, col) in the mosaic array; tile centres at integers."""
         x, y = self.wcs.world_to_pixel_values(ra, dec)

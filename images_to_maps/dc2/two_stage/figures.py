@@ -1,0 +1,270 @@
+"""Map figures on the DC2 mosaic with sky-coordinate (RA/Dec) axes, shared by the results notebooks.
+
+The mosaic is one ZEA projection, so its rows and columns are not lines of constant Dec and RA
+(north is tilted by up to ~6 deg at the ends of the strip). Panels are drawn with astropy's
+``WCSAxes`` from ``MosaicGrid.window_wcs``: tick labels are true RA/Dec and a faint coordinate
+grid shows the tilt. Layouts follow ``posteriormeanmaps.ipynb`` / ``flowmatching.ipynb``: one
+row per redshift bin; actual map, posterior mean and three posterior samples; a colour scale per
+row spanning the [0.01, 0.99] quantiles of the actual map(s), zero at the neutral midpoint.
+"""
+
+import astropy.units as u
+import matplotlib.pyplot as plt
+import numpy as np
+from matplotlib.colors import LinearSegmentedColormap
+from matplotlib.lines import Line2D
+
+from images_to_maps.dc2.utils import save_figure
+
+COLORBAR_QUANTILES = (0.01, 0.99)
+
+
+def same_slope_cmap(vmin, vmax, base="coolwarm"):
+    """Truncate a diverging colormap so zero keeps its neutral midpoint and both sides have the same slope."""
+    if not vmin < 0 < vmax:
+        raise ValueError(f"need vmin < 0 < vmax, got {vmin}, {vmax}")
+    half = max(-vmin, vmax)
+    colors = plt.get_cmap(base)(
+        np.linspace(0.5 + 0.5 * vmin / half, 0.5 + 0.5 * vmax / half, 256)
+    )
+    cmap = LinearSegmentedColormap.from_list(f"{base}_same_slope", colors)
+    cmap.set_bad("white")
+    return cmap
+
+
+def style_sky_axes(
+    ax,
+    labels: bool,
+    spacing_deg=(1.0, 1.0),
+    ticklabelsize=8,
+    axislabelsize=10,
+    grid=True,
+):
+    """RA/Dec ticks on the bottom/left edges only; labels on request; a faint coordinate grid."""
+    ra, dec = ax.coords
+    for coord, spacing, pos in ((ra, spacing_deg[0], "b"), (dec, spacing_deg[1], "l")):
+        coord.set_ticks(spacing=spacing * u.deg)
+        coord.set_ticks_position(pos)
+        coord.set_ticklabel_position(pos)
+        coord.set_axislabel_position(pos)
+        coord.set_major_formatter("d" if float(spacing).is_integer() else "d.d")
+        coord.set_ticklabel(size=ticklabelsize)
+        coord.set_ticklabel_visible(labels)
+        coord.set_ticks_visible(labels)
+    ra.set_axislabel("RA" if labels else " ", size=axislabelsize, minpad=0.4)
+    dec.set_axislabel("DEC" if labels else " ", size=axislabelsize, minpad=0.9)
+    if grid:
+        ax.coords.grid(color="black", alpha=0.3, linewidth=0.4, linestyle=":")
+
+
+def _row_labels(ax, bin_labels, fontsize, label_x):
+    for b, label in enumerate(bin_labels):
+        ax[b, 0].text(
+            label_x,
+            0.5,
+            label,
+            transform=ax[b, 0].transAxes,
+            fontsize=fontsize,
+            ha="center",
+            va="center",
+            clip_on=False,
+        )
+    ax[0, 0].annotate(
+        "Redshift",
+        xy=(label_x, 1),
+        xycoords="axes fraction",
+        xytext=(0, 10),
+        textcoords="offset points",
+        fontsize=fontsize,
+        ha="center",
+        va="baseline",
+    )
+
+
+def _colorbars(fig, ax, handles, ranges, xoffset, width, ticklabelsize, zero_tick=True):
+    for b, (handle, (lo, hi)) in enumerate(zip(handles, ranges)):
+        pos = ax[b, -1].get_position()
+        cax = fig.add_axes([pos.x1 + xoffset, pos.y0, width, pos.height])
+        cbar = fig.colorbar(handle, cax=cax)
+        ticks = [lo, 0, hi] if zero_tick else [lo, hi]
+        cbar.set_ticks(ticks)
+        cbar.ax.set_yticklabels([f"{v:.3f}" if v != 0 else "0" for v in ticks])
+        cax.tick_params(labelsize=ticklabelsize)
+
+
+def plot_maps_with_samples(
+    true,
+    mean,
+    samples,
+    wcs,
+    bin_labels,
+    symbol,
+    outpath,
+    *,
+    range_maps=None,
+    header="Posterior samples",
+    figsize=(8.5, 7.6),
+    spacing_deg=(1.0, 1.0),
+    label_x=-0.95,
+    margins=None,
+    dpi=400,
+):
+    """Actual map, posterior mean and three posterior samples per redshift bin (layout of Figure 3).
+
+    ``true``, ``mean`` (ny, nx, n_bins) and ``samples`` (>= 3, ny, nx, n_bins); NaN tiles are
+    white. Each row's colour range spans ``COLORBAR_QUANTILES`` of ``range_maps`` (default: the
+    actual map) for that bin.
+    """
+    n_bins = true.shape[-1]
+    range_maps = [true] if range_maps is None else range_maps
+    fig, ax = plt.subplots(n_bins, 5, figsize=figsize, subplot_kw=dict(projection=wcs))
+    fontsize, axislabelsize, ticklabelsize = 12, 10, 8
+    handles, ranges = [], []
+    for b in range(n_bins):
+        lo, hi = np.nanquantile(
+            np.stack([m[..., b] for m in range_maps]), COLORBAR_QUANTILES
+        )
+        ranges.append((lo, hi))
+        cmap = same_slope_cmap(lo, hi)
+        for j, m in enumerate([true, mean, *samples[:3]]):
+            handle = ax[b, j].imshow(
+                m[..., b],
+                origin="lower",
+                interpolation="none",
+                vmin=lo,
+                vmax=hi,
+                cmap=cmap,
+            )
+            style_sky_axes(
+                ax[b, j],
+                labels=(b == 0 and j == 0),
+                spacing_deg=spacing_deg,
+                ticklabelsize=ticklabelsize,
+                axislabelsize=axislabelsize,
+            )
+        handles.append(handle)
+    ax[0, 0].set_title(rf"Actual ${symbol}$", fontsize=fontsize, pad=10)
+    ax[0, 1].set_title("Posterior mean", fontsize=fontsize, pad=10)
+    _row_labels(ax, bin_labels, fontsize, label_x)
+    fig.subplots_adjust(
+        **(
+            margins
+            or dict(
+                left=0.188, right=0.939, top=0.90, bottom=0.05, wspace=0.14, hspace=0.3
+            )
+        )
+    )
+    _colorbars(fig, ax, handles, ranges, 0.035, 0.009, ticklabelsize)
+    pos_left, pos_right, pos_top = (
+        a.get_position() for a in (ax[0, 2], ax[0, 4], ax[0, 0])
+    )
+    x_center, y_header = (pos_left.x0 + pos_right.x1) / 2, pos_top.y1 + 0.0275
+    text = fig.text(
+        x_center, y_header, header, ha="center", va="center", fontsize=fontsize
+    )
+    fig.canvas.draw()
+    half = (
+        text.get_window_extent().transformed(fig.transFigure.inverted()).width / 2
+        + 0.008
+    )
+    for xa, xb in ((pos_left.x0, x_center - half), (x_center + half, pos_right.x1)):
+        if xb > xa:
+            fig.add_artist(
+                Line2D(
+                    [xa, xb],
+                    [y_header, y_header],
+                    transform=fig.transFigure,
+                    color="black",
+                    linewidth=0.8,
+                )
+            )
+    save_figure(
+        fig, outpath, dpi=dpi, transparent=True, bbox_inches="tight", pad_inches=0
+    )
+    return fig
+
+
+def plot_column_maps(
+    columns,
+    wcs,
+    bin_labels,
+    outpath,
+    *,
+    kinds=None,
+    figsize=(6.16, 7.6),
+    spacing_deg=(1.0, 1.0),
+    label_x=-0.95,
+    margins=None,
+    cbar=(0.049, 0.013),
+    dpi=400,
+    sd_quantiles=(0.001, 0.999),
+):
+    """One column per (title, map (ny, nx, n_bins)); a shared colour scale per row.
+
+    ``kinds`` is "sd" (sequential scale over all columns; the SD figure, Figure A3) or "signed"
+    (diverging scale from the first column's quantiles).
+    """
+    kinds = kinds or "sd"
+    n_bins = columns[0][1].shape[-1]
+    fig, ax = plt.subplots(
+        n_bins,
+        len(columns),
+        figsize=figsize,
+        subplot_kw=dict(projection=wcs),
+        squeeze=False,
+    )
+    fontsize, axislabelsize, ticklabelsize = 12, 10, 8
+    handles, ranges = [], []
+    for b in range(n_bins):
+        if kinds == "sd":
+            lo, hi = np.nanquantile(
+                np.stack([m[..., b] for _, m in columns]), sd_quantiles
+            )
+            cmap = plt.get_cmap("Purples").copy()
+            cmap.set_bad("white")
+        else:
+            lo, hi = np.nanquantile(columns[0][1][..., b], COLORBAR_QUANTILES)
+            cmap = same_slope_cmap(lo, hi)
+        ranges.append((lo, hi))
+        for j, (_, m) in enumerate(columns):
+            handle = ax[b, j].imshow(
+                m[..., b],
+                origin="lower",
+                interpolation="none",
+                vmin=lo,
+                vmax=hi,
+                cmap=cmap,
+            )
+            style_sky_axes(
+                ax[b, j],
+                labels=(b == 0 and j == 0),
+                spacing_deg=spacing_deg,
+                ticklabelsize=ticklabelsize,
+                axislabelsize=axislabelsize,
+            )
+        handles.append(handle)
+    for j, (title, _) in enumerate(columns):
+        ax[0, j].set_title(title, fontsize=fontsize, pad=10)
+    _row_labels(ax, bin_labels, fontsize, label_x)
+    fig.subplots_adjust(
+        **(
+            margins
+            or dict(
+                left=0.260, right=0.922, top=0.90, bottom=0.05, wspace=0.2, hspace=0.3
+            )
+        )
+    )
+    _colorbars(
+        fig,
+        ax,
+        handles,
+        ranges,
+        cbar[0],
+        cbar[1],
+        ticklabelsize,
+        zero_tick=(kinds != "sd"),
+    )
+    save_figure(
+        fig, outpath, dpi=dpi, transparent=True, bbox_inches="tight", pad_inches=0
+    )
+    return fig
