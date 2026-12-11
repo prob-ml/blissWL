@@ -369,3 +369,11 @@ scripts that use it are updated in place, using nbformat for notebooks:
   port-check config. Checks: lr equals the per-epoch cosine over a 60-epoch dry run (max error
   4e-12); the pilot loss and lr-schedule tests still pass; a 2 x 300-step run on the mosaic gave
   val 0.97 -> 0.66 (EMA 1.74 -> 1.43, still lagging), grad norm median 1.1, max 2.7.
+- **Test region opened 2026-12-11 (user's decision: method development).** The first mosaic runs
+  (`mosaic_w64_l4_b64`, `mosaic_w128_l4_b16`; 60 epochs planned) overfit from epoch 4 (val 0.427
+  / 0.419 at epoch 3, rising after; train still falling) and were stopped in epoch 9. Their
+  epoch-3 checkpoints (lr still at its peak) were sampled (200 samples, val + test box) and
+  scored first on the val band (`results/twostage_fieldflow_val.ipynb`), then on the test
+  rectangle (`results/twostage_fieldflow_test.ipynb`) to see the large scales. Test-region
+  results from here on are therefore not blind: later choices (schedule, window, regularization)
+  are made having seen them.
