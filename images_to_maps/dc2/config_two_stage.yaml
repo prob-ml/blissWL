@@ -36,6 +36,13 @@ truth:
     output: ${paths.output}/mosaic_truth.npz
     geometry: ${paths.output}/mosaic_geometry.npz
 
+crossval:
+    # step 4, before caching: both fold NPEs on both val tracts (crossval_npe_folds). The
+    # balance check is reported, not enforced (thresholds proposed 2026-12-09)
+    max_shear_ratio_gap: 0.10
+    max_loss_gap: 1.0
+    output: ${paths.output}/npe_crossval.json
+
 summaries:
     # step 4: out-of-fold NPE summaries per tract (cache_npe_summaries) and on the mosaic
     # (build_mosaic_summaries). Set the fold checkpoints once the NPE folds are trained.

@@ -28,6 +28,7 @@ import hydra
 import numpy as np
 import torch
 from hydra import compose, initialize_config_dir
+from hydra.core.global_hydra import GlobalHydra
 from hydra.utils import instantiate
 from omegaconf import DictConfig
 
@@ -53,11 +54,16 @@ def file_sha256(path: Path) -> str:
 
 
 def fold_config(fold: str):
-    """The composed cross-fit NPE config of one fold (architecture and data settings)."""
+    """The composed cross-fit NPE config of one fold (architecture and data settings).
+
+    Inside a Hydra app (the scripts' ``main``, config dir ``images_to_maps/dc2``) Hydra is already
+    initialized on the same config dir, so compose directly; otherwise initialize it here.
+    """
+    overrides = [f"npe_fold={fold}"]
+    if GlobalHydra.instance().is_initialized():
+        return compose(config_name="config_train_npe_crossfit", overrides=overrides)
     with initialize_config_dir(version_base=None, config_dir=CONFIG_DIR):
-        return compose(
-            config_name="config_train_npe_crossfit", overrides=[f"npe_fold={fold}"]
-        )
+        return compose(config_name="config_train_npe_crossfit", overrides=overrides)
 
 
 def load_npe(fold: str, ckpt: Path, device):
