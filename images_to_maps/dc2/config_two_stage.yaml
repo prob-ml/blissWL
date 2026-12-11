@@ -58,6 +58,15 @@ summaries:
     resample: area
     output: ${paths.output}/mosaic_summaries.npz
 
+bad_tiles:
+    # step 4, after the summaries (build_bad_tiles): tiles whose NPE summaries are unusable (blank
+    # images, e.g. the east edge of tract 4023, and crops near very bright objects; both NPEs give
+    # exploding SDs there). A native tile is flagged if any channel's SD exceeds sd_factor x that
+    # channel's median; the flag covers the whole crop interior and every mosaic tile resampled
+    # from it. Excluded tiles belong to no region in stage 2 (decided 2026-12-11).
+    sd_factor: 20
+    output: ${paths.output}/mosaic_bad_tiles.npz
+
 sample:
     # step 6: samples over the val and test regions (sample_mosaic)
     checkpoint: ???

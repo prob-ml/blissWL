@@ -92,12 +92,29 @@ def load_tract_maps(summaries_dir: str, regions: dict) -> list[FieldMap]:
     return maps
 
 
-def load_mosaic_maps(summaries: str, truth: str, geometry: str) -> list[FieldMap]:
-    """The DC2 mosaic as one map (``mosaic_summaries.npz``, ``mosaic_truth.npz``, geometry)."""
+def load_mosaic_maps(
+    summaries: str, truth: str, geometry: str, bad_tiles: str | None = None
+) -> list[FieldMap]:
+    """The DC2 mosaic as one map (``mosaic_summaries.npz``, ``mosaic_truth.npz``, geometry).
+
+    Tiles flagged in ``bad_tiles`` (``build_bad_tiles``: unusable NPE summaries) belong to no
+    region: their summaries are not shown, they are not scored and they do not enter the
+    standardizer.
+    """
     s = np.load(summaries)
     summ = np.concatenate([s["mean"], s["log_sd"]], -1).astype(np.float32)
     kappa = np.load(truth)["truth"][..., 8:12].astype(np.float32)
-    region = np.load(geometry)["region"]
+    region = np.load(geometry)["region"].copy()
+    if bad_tiles is not None:
+        bad = np.load(bad_tiles)["bad"]
+        if bad.shape != region.shape:
+            raise ValueError(f"bad-tile map {bad.shape} != mosaic {region.shape}")
+        LOGGER.info(
+            "excluding %d bad tiles: %s",
+            int((bad & (region >= 0)).sum()),
+            {k: int((bad & (region == v)).sum()) for k, v in REGION_CODES.items()},
+        )
+        region[bad] = -1
     return [FieldMap("mosaic", summ, kappa, region)]
 
 

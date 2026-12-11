@@ -337,3 +337,26 @@ scripts that use it are updated in place, using nbformat for notebooks:
   At their best, NPE A's shear MSE was ~1.05 of the zero baseline on both val tracts and NPE B's
   ~0.80-0.84 (cross-evaluated); A also fit its own training crops ~1.8 nats worse, across all
   its tracts, so A under-trained rather than drew harder data.
+- NPE folds finished 2026-12-11 (crash on 2026-12-10 13:06; both resumed from `latest.ckpt`, the
+  cosine lr one epoch ahead, accepted). Best val: A epoch 74 (-39.99 on 3828), B epoch 71
+  (-39.79 on 3832); copies with sha256 in `mosaic/npe_checkpoints/`. Cross-evaluation
+  (`crossval_npe_folds`, `npe_crossval.json`): balance passes (shear-ratio gaps 0.004/0.002,
+  val-loss gaps 0.07/0.31 nats); kappa r on 3828 0.67/0.72/0.72/0.65 (A), AJ 0.63/0.72/0.75/0.74.
+  Steps 1-3 ran unattended (`run_after_npe.sh`). Calibration (`check_npe_summaries.json`): 90%
+  coverage 0.84-0.92; bin-1 shear SDs from NPE A slightly small (fold B and test agree). Area
+  resampling: r(l) / native 1.00 at every l, power 0.56-0.61 in the top l bin.
+- Port gate 2 (recorded late): the Lightning large arm on the Phase 2 tracts reached val 0.3927 at
+  step 18k (pilot 0.389 near 17k).
+- Summaries notebook `results/twostage_npesummaries.ipynb`. Findings: (i) both NPEs fail on blank
+  images (east edge of 4023: no sources, NaN PSF; SD up to the clamp, |mean| up to 1.8) and on a
+  few crops near bright objects; (ii) each NPE has a small constant offset (posterior-mean average
+  differs by ~1-2e-3 between NPE A and B, ~0.2-0.4 SD), visible as a step at the fold boundary.
+  Decisions (user, 2026-12-11): exclude the bad tiles from stage 2; leave the offsets.
+- Bad tiles (`build_bad_tiles`, `mosaic_bad_tiles.npz`): native SD > 20x the channel median in any
+  channel, spread to the crop interior, then every mosaic tile resampled from a flagged native
+  tile: 538 mosaic tiles excluded, all in the stage-2 train region (3632-3634, 3636, 3637, 3829,
+  4023, 4026), none in val/test. They belong to no region (`load_mosaic_maps(bad_tiles=...)`,
+  also in `sample_mosaic`). Without the exclusion the standardizer's mean-channel scales were
+  inflated up to 7.6x (shear_1 bin 1: 0.0130 vs 0.0017). The remaining |mean| > 0.15 tiles (17)
+  are cluster cores summarized by NPE A (true kappa 0.10-0.30) and are kept.
+- Stage-2 smoke run on the mosaic: 6.2 steps/s, peak 3.5 GB; 60 epochs of 1000 steps ~3 h.

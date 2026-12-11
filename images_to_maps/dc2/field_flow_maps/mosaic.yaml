@@ -1,6 +1,8 @@
 # @package maps
-# The DC2 mosaic of out-of-fold NPE summaries (two_stage/PLAN.md, step 4).
+# The DC2 mosaic of out-of-fold NPE summaries (two_stage/PLAN.md, step 4), without the tiles
+# flagged by build_bad_tiles (unusable NPE summaries).
 _target_: images_to_maps.dc2.two_stage.datamodule.load_mosaic_maps
 summaries: ${paths.mosaic}/mosaic_summaries.npz
 truth: ${paths.mosaic}/mosaic_truth.npz
 geometry: ${paths.mosaic}/mosaic_geometry.npz
+bad_tiles: ${paths.mosaic}/mosaic_bad_tiles.npz

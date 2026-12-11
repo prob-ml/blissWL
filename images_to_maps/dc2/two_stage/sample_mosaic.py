@@ -48,7 +48,9 @@ def main(cfg: DictConfig) -> None:
     module = FieldFlowModule.load_from_checkpoint(
         s.checkpoint, map_location=device
     ).eval()
-    (m,) = load_mosaic_maps(cfg.summaries.output, cfg.truth.output, cfg.truth.geometry)
+    (m,) = load_mosaic_maps(
+        cfg.summaries.output, cfg.truth.output, cfg.truth.geometry, cfg.bad_tiles.output
+    )
     cond, _, _ = phase_arrays(m, module.standardizer, (VAL, TEST), (VAL,), pad=0)
     r0, r1, c0, c1 = visible_box(m.region)
     cond = torch.from_numpy(cond[:, r0:r1, c0:c1].copy()).to(device)
