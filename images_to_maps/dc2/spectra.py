@@ -51,6 +51,20 @@ def log_edges_with_min_width(
     return np.array(edges)
 
 
+# Bins of the two-stage mosaic notebooks and evaluate_mosaic (chosen 2026-12-11): 10 bins evenly
+# spaced in log l from 253 (3 x the test rectangle's fundamental) to 7500 (below l ~ 8300, where the
+# simulation's lensing maps run out of power). On the 300 x 243-tile test rectangle the bins hold
+# 26 to 9862 Fourier modes.
+MOSAIC_ELL_MIN, MOSAIC_ELL_MAX, MOSAIC_N_BINS, MOSAIC_MIN_MODES = 253.0, 7500.0, 10, 20
+
+
+def mosaic_edges() -> np.ndarray:
+    """The ``MOSAIC_N_BINS`` + 1 log-spaced edges from ``MOSAIC_ELL_MIN`` to ``MOSAIC_ELL_MAX``."""
+    return np.logspace(
+        np.log10(MOSAIC_ELL_MIN), np.log10(MOSAIC_ELL_MAX), MOSAIC_N_BINS + 1
+    )
+
+
 def adaptive_edges(
     ny: int,
     nx: int,
