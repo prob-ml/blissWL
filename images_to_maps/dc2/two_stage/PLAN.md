@@ -360,3 +360,12 @@ scripts that use it are updated in place, using nbformat for notebooks:
   inflated up to 7.6x (shear_1 bin 1: 0.0130 vs 0.0017). The remaining |mean| > 0.15 tiles (17)
   are cluster cores summarized by NPE A (true kappa 0.10-0.30) and are kept.
 - Stage-2 smoke run on the mosaic: 6.2 steps/s, peak 3.5 GB; 60 epochs of 1000 steps ~3 h.
+- Stage-2 training settings changed (user, 2026-12-11): no warmup, cosine lr from 1e-4 to 1e-6
+  stepped per epoch (as the stage-1 NPE); no gradient clipping (`grad_norm` logged); the
+  checkpoint is the epoch with the lowest val loss of the trained weights, which sampling also
+  uses. The EMA weights stay in the checkpoint and are scored as `val/loss_ema`. The summary
+  standardization and per-bin kappa RMS scaling (fit on train tiles only) are kept. The pilot's
+  settings remain as module options (`lr_schedule`, `eval_weights`) and are set in the
+  port-check config. Checks: lr equals the per-epoch cosine over a 60-epoch dry run (max error
+  4e-12); the pilot loss and lr-schedule tests still pass; a 2 x 300-step run on the mosaic gave
+  val 0.97 -> 0.66 (EMA 1.74 -> 1.43, still lagging), grad norm median 1.1, max 2.7.

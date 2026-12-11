@@ -16,7 +16,13 @@ arm:
     blocks_per_level: 2
     max_mult: 4
 
+module:  # the pilot's training settings
+    lr: 2e-4
+    lr_schedule: warmup_cosine_step
+    eval_weights: ema
+
 train:
     trainer:
+        gradient_clip_val: 1.0
         logger:
             version: portcheck_phase2_large

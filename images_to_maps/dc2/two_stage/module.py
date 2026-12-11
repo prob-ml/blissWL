@@ -1,11 +1,23 @@
 """LightningModule for the stage-2 convergence field flow.
 
-Training matches the pilot (``two_stage/pilot/train_field_flow.py``): the flow-matching velocity
-loss on scored tiles (``field_flow.flow_matching_loss``), AdamW, a linear warmup then cosine
-decay to ``eta_min`` over all training steps (stepped every optimizer step), gradient clipping
-(the trainer's ``gradient_clip_val``), and an exponential moving average of the weights updated
-after every step. Validation and checkpoints use the EMA weights; the validation loss is the
-squared velocity error averaged over every scored (tile, bin) of the fixed validation windows.
+The loss is the flow-matching velocity loss on scored tiles (``field_flow.flow_matching_loss``),
+optimized with AdamW. An exponential moving average (EMA) of the weights is updated after every
+step and saved in the checkpoint next to the trained weights. The validation loss is the squared
+velocity error averaged over every scored (tile, bin) of the fixed validation windows; it is
+logged for both sets of weights (``val/loss_raw``, ``val/loss_ema``).
+
+Two settings choose between the mosaic run's training and the pilot's
+(``two_stage/pilot/train_field_flow.py``):
+
+* ``lr_schedule``: ``cosine_epoch`` is cosine annealing from ``lr`` to ``eta_min`` over
+  ``max_epochs``, stepped every epoch, with no warmup (as the stage-1 NPE); ``warmup_cosine_step``
+  (the pilot) is a linear warmup over ``warmup_steps`` and then cosine decay to ``eta_min`` over
+  all training steps, stepped every optimizer step;
+* ``eval_weights``: ``raw`` (the trained weights) or ``ema`` (the pilot). These weights give
+  ``val/loss``, which selects the checkpoint, and are the ones ``sample`` uses.
+
+Gradient clipping is the trainer's ``gradient_clip_val`` (the pilot: 1.0; the mosaic run: off);
+the gradient norm before clipping is logged as ``grad_norm``.
 
 The fitted ``Standardizer`` (from the datamodule) and the network settings are saved in the
 checkpoint, so ``FieldFlowModule.load_from_checkpoint`` rebuilds a sampler with no data.
@@ -42,8 +54,14 @@ class FieldFlowModule(LightningModule):
         warmup_steps: int = 1000,
         eta_min: float = 1e-6,
         ema_decay: float = 0.999,
+        lr_schedule: str = "warmup_cosine_step",
+        eval_weights: str = "ema",
     ):
         super().__init__()
+        if lr_schedule not in ("warmup_cosine_step", "cosine_epoch"):
+            raise ValueError(f"unknown lr_schedule {lr_schedule}")
+        if eval_weights not in ("ema", "raw"):
+            raise ValueError(f"unknown eval_weights {eval_weights}")
         self.save_hyperparameters()
         self.net = FieldVelocityNet(
             levels, base_c, blocks_per_level, dropout=dropout, max_mult=max_mult
@@ -52,7 +70,13 @@ class FieldFlowModule(LightningModule):
         for p in self.ema.parameters():
             p.requires_grad_(False)
         self.standardizer: Standardizer | None = None
-        self._val_num = self._val_den = 0.0
+        self._val_num = {"raw": 0.0, "ema": 0.0}
+        self._val_den = 0.0
+
+    @property
+    def eval_net(self) -> FieldVelocityNet:
+        """The weights used for ``val/loss`` and sampling (``eval_weights``)."""
+        return self.ema if self.hparams.eval_weights == "ema" else self.net
 
     # ---------------------------------------------------------------- data link and checkpoint
 
@@ -93,6 +117,11 @@ class FieldFlowModule(LightningModule):
         )
         return loss
 
+    def on_before_optimizer_step(self, optimizer) -> None:
+        # total gradient norm, before any clipping
+        norms = [p.grad.norm() for p in self.net.parameters() if p.grad is not None]
+        self.log("grad_norm", torch.stack(norms).norm(), on_step=True, on_epoch=False)
+
     def on_train_batch_end(self, outputs, batch, batch_idx) -> None:
         with torch.no_grad():
             for pe, p in zip(self.ema.parameters(), self.net.parameters()):
@@ -103,6 +132,14 @@ class FieldFlowModule(LightningModule):
         opt = torch.optim.AdamW(
             self.net.parameters(), lr=h.lr, weight_decay=h.weight_decay
         )
+        if h.lr_schedule == "cosine_epoch":
+            sched = torch.optim.lr_scheduler.CosineAnnealingLR(
+                opt, T_max=self.trainer.max_epochs, eta_min=h.eta_min
+            )
+            return {
+                "optimizer": opt,
+                "lr_scheduler": {"scheduler": sched, "interval": "epoch"},
+            }
         total = int(self.trainer.estimated_stepping_batches)
 
         def factor(step: int) -> float:  # the pilot's lr_at(step) / lr
@@ -122,17 +159,24 @@ class FieldFlowModule(LightningModule):
     # --------------------------------------------------------------------------- validation
 
     def on_validation_epoch_start(self) -> None:
-        self._val_num = self._val_den = 0.0
+        self._val_num = {"raw": 0.0, "ema": 0.0}
+        self._val_den = 0.0
 
     def validation_step(self, batch, batch_idx):
         cond, z1, score, t, z0 = batch
         m = score.sum().item()
-        loss = flow_matching_loss(self.ema, cond, z1, score, t=t, z0=z0)
-        self._val_num += loss.item() * m
+        for name, net in (("raw", self.net), ("ema", self.ema)):
+            loss = flow_matching_loss(net, cond, z1, score, t=t, z0=z0)
+            self._val_num[name] += loss.item() * m
         self._val_den += m
 
     def on_validation_epoch_end(self) -> None:
-        self.log("val/loss", self._val_num / max(self._val_den, 1.0), prog_bar=True)
+        den = max(self._val_den, 1.0)
+        self.log("val/loss_raw", self._val_num["raw"] / den)
+        self.log("val/loss_ema", self._val_num["ema"] / den)
+        self.log(
+            "val/loss", self._val_num[self.hparams.eval_weights] / den, prog_bar=True
+        )
 
     # ----------------------------------------------------------------------------- sampling
 
@@ -146,7 +190,9 @@ class FieldFlowModule(LightningModule):
         batch: int = 16,
     ):
         """Convergence samples (n_samples, N_BINS, H, W), de-standardized, from one whole map's cond."""
-        z = sample_field(self.ema, cond, n_samples, n_steps, generator, batch=batch)
+        z = sample_field(
+            self.eval_net, cond, n_samples, n_steps, generator, batch=batch
+        )
         rms = torch.as_tensor(
             self.standardizer.kappa_rms, dtype=z.dtype, device=z.device
         )
