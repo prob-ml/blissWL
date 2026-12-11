@@ -66,7 +66,7 @@ train:
             _target_: lightning.pytorch.loggers.TensorBoardLogger
             save_dir: ${paths.output}
             name: results/dc2/two_stage/field_flow
-            version: mosaic_w${arm.window}_l${arm.levels}
+            version: mosaic_w${arm.window}_l${arm.levels}_b${data.batch_size}
             default_hp_metric: false
         max_epochs: 60  # 60k steps, as the pilot; also the length of the cosine schedule (T_max)
         limit_train_batches: 1000  # steps per epoch
