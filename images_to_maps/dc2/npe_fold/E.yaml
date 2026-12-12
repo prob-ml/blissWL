@@ -1,0 +1,26 @@
+# @package _global_
+# NPE E: the single stage-1 NPE of the 57-tract design (decided 2026-12-12). Written by hand, not by
+# two_stage/make_npe_folds.py: the 57-tract splits file does not exist yet, and when it does it must
+# name these same tracts. Fit on 3642, 3836 and 4034, validated on the whole of 4235 (the easternmost
+# cached tracts north of 3453). Stage 2 uses none of the sky inside these four tracts, so there is no
+# overlap rule; the exclusion list drops crops with abnormal imaging (the shallow or blank east edge
+# of 4034, at the edge of the simulated footprint).
+npe_fold_name: E
+surveys:
+  dc2:
+    tracts:
+    - 3642
+    - 3836
+    - 4034
+    - 4235
+    split_regions:
+      test: null
+      val:
+      - tract: 4235
+        rows:
+        - 0
+        - 26
+        cols:
+        - 0
+        - 26
+    exclude_file_list_path: images_to_maps/dc2/two_stage/splits/npe_exclude_E.txt

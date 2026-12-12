@@ -1,0 +1,86 @@
+# NPE E (npe_fold/E.yaml): crops dropped for abnormal imaging, 2026-12-12.
+# Rule: the east-edge strip of tract 4034 (crop columns 0-3), every crop whose robust pixel noise
+# (1.4826 x MAD, on the crop interior or on the whole 2048 px image) differs from the median over the
+# four tracts' crops by more than 30% in any band. The strip is the edge of the simulated imaging:
+# noise up to ~5x typical, and 11 crops have a flat band. 79 crops: columns 0 and 1 entirely, 17 rows
+# of column 2, 8 rows of column 3. Seven isolated crops elsewhere in 3836, 4034 and 4235 also exceed
+# 30% on their interior but not on the whole image (bright objects); they are kept.
+tract_4034_crop_00_00_size_1.pt
+tract_4034_crop_00_01_size_1.pt
+tract_4034_crop_01_00_size_1.pt
+tract_4034_crop_01_01_size_1.pt
+tract_4034_crop_02_00_size_1.pt
+tract_4034_crop_02_01_size_1.pt
+tract_4034_crop_03_00_size_1.pt
+tract_4034_crop_03_01_size_1.pt
+tract_4034_crop_04_00_size_1.pt
+tract_4034_crop_04_01_size_1.pt
+tract_4034_crop_05_00_size_1.pt
+tract_4034_crop_05_01_size_1.pt
+tract_4034_crop_06_00_size_1.pt
+tract_4034_crop_06_01_size_1.pt
+tract_4034_crop_07_00_size_1.pt
+tract_4034_crop_07_01_size_1.pt
+tract_4034_crop_08_00_size_1.pt
+tract_4034_crop_08_01_size_1.pt
+tract_4034_crop_09_00_size_1.pt
+tract_4034_crop_09_01_size_1.pt
+tract_4034_crop_10_00_size_1.pt
+tract_4034_crop_10_01_size_1.pt
+tract_4034_crop_10_02_size_1.pt
+tract_4034_crop_11_00_size_1.pt
+tract_4034_crop_11_01_size_1.pt
+tract_4034_crop_11_02_size_1.pt
+tract_4034_crop_12_00_size_1.pt
+tract_4034_crop_12_01_size_1.pt
+tract_4034_crop_12_02_size_1.pt
+tract_4034_crop_13_00_size_1.pt
+tract_4034_crop_13_01_size_1.pt
+tract_4034_crop_13_02_size_1.pt
+tract_4034_crop_14_00_size_1.pt
+tract_4034_crop_14_01_size_1.pt
+tract_4034_crop_14_02_size_1.pt
+tract_4034_crop_14_03_size_1.pt
+tract_4034_crop_15_00_size_1.pt
+tract_4034_crop_15_01_size_1.pt
+tract_4034_crop_15_02_size_1.pt
+tract_4034_crop_16_00_size_1.pt
+tract_4034_crop_16_01_size_1.pt
+tract_4034_crop_16_02_size_1.pt
+tract_4034_crop_17_00_size_1.pt
+tract_4034_crop_17_01_size_1.pt
+tract_4034_crop_17_02_size_1.pt
+tract_4034_crop_18_00_size_1.pt
+tract_4034_crop_18_01_size_1.pt
+tract_4034_crop_18_02_size_1.pt
+tract_4034_crop_19_00_size_1.pt
+tract_4034_crop_19_01_size_1.pt
+tract_4034_crop_19_02_size_1.pt
+tract_4034_crop_20_00_size_1.pt
+tract_4034_crop_20_01_size_1.pt
+tract_4034_crop_20_02_size_1.pt
+tract_4034_crop_20_03_size_1.pt
+tract_4034_crop_21_00_size_1.pt
+tract_4034_crop_21_01_size_1.pt
+tract_4034_crop_21_02_size_1.pt
+tract_4034_crop_21_03_size_1.pt
+tract_4034_crop_22_00_size_1.pt
+tract_4034_crop_22_01_size_1.pt
+tract_4034_crop_22_02_size_1.pt
+tract_4034_crop_22_03_size_1.pt
+tract_4034_crop_23_00_size_1.pt
+tract_4034_crop_23_01_size_1.pt
+tract_4034_crop_23_02_size_1.pt
+tract_4034_crop_23_03_size_1.pt
+tract_4034_crop_24_00_size_1.pt
+tract_4034_crop_24_01_size_1.pt
+tract_4034_crop_24_02_size_1.pt
+tract_4034_crop_24_03_size_1.pt
+tract_4034_crop_25_00_size_1.pt
+tract_4034_crop_25_01_size_1.pt
+tract_4034_crop_25_02_size_1.pt
+tract_4034_crop_25_03_size_1.pt
+tract_4034_crop_26_00_size_1.pt
+tract_4034_crop_26_01_size_1.pt
+tract_4034_crop_26_02_size_1.pt
+tract_4034_crop_26_03_size_1.pt
