@@ -1,0 +1,37 @@
+# Splits for the two-stage procedure on the 57 cached DC2 tracts (fixed 2026-12-12, before the
+# stage-1 NPE finished training and before any stage-2 training on this layout).
+#
+# Stage 1: one NPE (E) trained on three tracts and validated on a fourth (npe_fold/E.yaml, which
+# must name the same tracts; test_mosaic.py checks it). Stage 2 uses no sky within buffer_tiles
+# of these four tracts, so every stage-2 tile's summaries come from an NPE that never saw its
+# pixels, with no cross-fitting. buffer_tiles is the image border of a cached crop.
+#
+# Stage 2: regions are rectangles of mosaic tiles, half-open ranges of ZEA tile coordinates
+# (x = grid.x_min + col, increasing toward decreasing RA; y = grid.y_min + row, increasing north;
+# null = unbounded; mosaic.FieldSplits). A region is the tiles of its rectangle owned by a stage-2
+# tract and outside the stage-1 sky.
+#   test:  a 400 x 400 tile square (5.69 deg a side; RA about 62.5 to 70, Dec about -39.5 to -34)
+#   val:   the strip north of the square
+#   train: everything west of the square (no gap between train and test)
+# The cached sky east and south of the square is in no region.
+#
+# unused: tract 3453, whose east edge is shallow or blank; it owns no mosaic tiles.
+
+tracts: [3442, 3443, 3444, 3445, 3446, 3447, 3448, 3449, 3450, 3451, 3452, 3453,
+         3632, 3633, 3634, 3635, 3636, 3637, 3638, 3639, 3640, 3641, 3642,
+         3826, 3827, 3828, 3829, 3830, 3831, 3832, 3833, 3834, 3835, 3836,
+         4023, 4024, 4025, 4026, 4027, 4028, 4029, 4030, 4031, 4032, 4033, 4034,
+         4225, 4226, 4227, 4228, 4229, 4230, 4231, 4232, 4233, 4234, 4235]
+
+stage1:
+  name: E
+  fit: [3642, 3836, 4034]
+  val: [4235]
+  buffer_tiles: 2
+
+unused: [3453]
+
+regions:
+  test: {x: [-437, -37], y: [-310, 90]}
+  val: {x: [-437, -37], y: [90, null]}
+  train: {x: [-37, null], y: [null, null]}

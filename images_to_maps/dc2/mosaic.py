@@ -19,7 +19,12 @@ The mosaic is one tile grid for all tracts:
 
 Shear is spin-2, so it is rotated from the local (west, north) frame of the catalog and the NPE
 into the grid frame: ``shear_to_grid``. Each mosaic tile is owned by the nearest tract centre among
-the tracts whose tile grid covers it (``ownership``); splits are unions of tract cells.
+the tracts whose tile grid covers it (``ownership``).
+
+Splits come in two layouts (``load_splits``): ``Splits``, where stage-2 regions are unions of tract
+cells and the stage-1 NPEs are cross-fitted (``two_stage/splits/dc2_34.yaml``), and
+``FieldSplits``, where one stage-1 NPE has its own tracts, kept out of stage 2, and the stage-2
+regions are rectangles of mosaic tiles (``two_stage/splits/dc2_57.yaml``).
 """
 
 from __future__ import annotations
@@ -302,6 +307,25 @@ def ownership(grid: MosaicGrid, tract_wcs: dict[int, WCS]) -> Ownership:
     return Ownership(owner, nat_r, nat_c)
 
 
+def tract_footprint(grid: MosaicGrid, w: WCS, buffer_tiles: float = 0.0) -> np.ndarray:
+    """(H, W) bool: mosaic tiles whose centre is within ``buffer_tiles`` of the tract's pixel square.
+
+    The square is the whole tract (``TRACT_PX`` pixels a side, 109.375 tiles), which is slightly
+    larger than its 108 x 108 tile grid. The cache's crops are images of their 4 x 4 interior
+    tiles plus a 2-tile border, so the crop images of a tract span native tile coordinates
+    -2.5 to 109.5. With ``buffer_tiles=2`` the footprint is -2.5 to 110.875: it contains every
+    mosaic tile centred on a pixel of those images. A tile just outside it can still overlap the
+    images by up to about half a tile on the south and east sides (not on the north and west
+    sides, where the margin is 1.375 tiles); ``test_mosaic.py`` checks that no tile of a stage-2
+    region of ``dc2_57.yaml`` does.
+    """
+    ra, dec = grid.tile_centers()
+    r, c = world_to_native(w, ra, dec)
+    lo = -0.5 - buffer_tiles
+    hi = (TRACT_PX - 0.5 - 127.5) / NATIVE_TILE_PX + buffer_tiles
+    return (r > lo) & (r < hi) & (c > lo) & (c < hi)
+
+
 def resample_nearest(
     own: Ownership, native: dict[int, np.ndarray], fill=np.nan
 ) -> np.ndarray:
@@ -381,17 +405,174 @@ class Splits:
                 return k
         return None
 
-    def region_map(self, owner: np.ndarray) -> np.ndarray:
-        """Mosaic region codes (REGION_CODES; -1 unowned) from an ownership map."""
+    @property
+    def owner_tracts(self) -> list[int]:
+        """Tracts that own mosaic tiles (and get NPE summaries): all of them."""
+        return list(self.tracts)
+
+    def region_map(self, owner: np.ndarray, grid=None, tract_wcs=None) -> np.ndarray:
+        """Mosaic region codes (REGION_CODES; -1 unowned) from an ownership map.
+
+        ``grid`` and ``tract_wcs`` are unused (the signature of ``FieldSplits.region_map``).
+        """
         out = np.full(owner.shape, -1, np.int8)
         for name, ts in self.regions.items():
             out[np.isin(owner, ts)] = REGION_CODES[name]
         return out
 
 
-def load_splits(path: Path) -> Splits:
-    """Read a splits YAML and check its rules (see ``two_stage/splits/dc2_34.yaml``)."""
+@dataclass
+class FieldSplits:
+    """One stage-1 NPE on its own tracts; stage-2 regions are rectangles of mosaic tiles.
+
+    * ``tracts``: every tract the mosaic grid covers.
+    * ``stage1``: ``name``, ``fit`` and ``val`` tracts of the stage-1 NPE. Stage 2 uses no sky
+      within ``buffer_tiles`` of these tracts (``tract_footprint``), whichever tract owns the
+      mosaic tile, so the NPE never saw a pixel of a stage-2 tile and no cross-fitting is needed.
+    * ``unused``: tracts left out altogether.
+    * ``owner_tracts``: the rest. They own the mosaic tiles and get NPE summaries.
+    * ``regions``: per region, half-open ranges ``x`` and ``y`` of ZEA tile coordinates
+      (``x = grid.x_min + col``, ``y = grid.y_min + row``; ``None`` = unbounded), so a region is the
+      same sky whatever the grid's extent. Rectangles do not overlap. A region is the owned
+      tiles of its rectangle outside the stage-1 footprint; a rectangle bounded on all four
+      sides (the test square) must consist of such tiles only.
+    """
+
+    tracts: list[int]
+    stage1: dict
+    unused: list[int]
+    regions: dict[str, dict[str, tuple[int | None, int | None]]]
+    buffer_tiles: int
+
+    @property
+    def owner_tracts(self) -> list[int]:
+        out = set(self.stage1["fit"]) | set(self.stage1["val"]) | set(self.unused)
+        return [t for t in self.tracts if t not in out]
+
+    @property
+    def npe_folds(self) -> dict[str, dict[str, list[int]]]:
+        f = self.stage1
+        return {f["name"]: {"train": f["fit"], "fit": f["fit"], "val": f["val"]}}
+
+    @property
+    def summary_source(self) -> dict[int, str]:
+        return {t: self.stage1["name"] for t in self.owner_tracts}
+
+    def fold_of(self, tract: int) -> str | None:
+        f = self.stage1
+        return f["name"] if tract in f["fit"] or tract in f["val"] else None
+
+    def stage1_footprint(
+        self, grid: MosaicGrid, tract_wcs: dict[int, WCS]
+    ) -> np.ndarray:
+        """(H, W) bool: sky within ``buffer_tiles`` of a stage-1 tract."""
+        foot = np.zeros(grid.shape, bool)
+        for t in self.stage1["fit"] + self.stage1["val"]:
+            foot |= tract_footprint(grid, tract_wcs[t], self.buffer_tiles)
+        return foot
+
+    def region_map(
+        self, owner: np.ndarray, grid: MosaicGrid, tract_wcs: dict[int, WCS]
+    ) -> np.ndarray:
+        """Mosaic region codes (REGION_CODES; -1: unowned, stage-1 sky, or in no rectangle)."""
+        if owner.shape != grid.shape:
+            raise ValueError(f"ownership map {owner.shape} != grid {grid.shape}")
+        if not set(np.unique(owner)) - {-1} <= set(self.owner_tracts):
+            raise ValueError("the ownership map has owners outside owner_tracts")
+        usable = (owner >= 0) & ~self.stage1_footprint(grid, tract_wcs)
+        y, x = np.mgrid[0 : grid.height, 0 : grid.width]
+        x, y = x + grid.x_min, y + grid.y_min
+        out = np.full(owner.shape, -1, np.int8)
+        for name, box in self.regions.items():
+            (x0, x1), (y0, y1) = box["x"], box["y"]
+            m = np.ones(grid.shape, bool)
+            for v, lo, hi in ((x, x0, x1), (y, y0, y1)):
+                if lo is not None:
+                    m &= v >= lo
+                if hi is not None:
+                    m &= v < hi
+            if None not in (x0, x1, y0, y1):
+                if m.sum() != (x1 - x0) * (y1 - y0):
+                    raise ValueError(f"region {name} extends beyond the mosaic grid")
+                if not usable[m].all():
+                    raise ValueError(
+                        f"region {name}: {int((~usable[m]).sum())} tiles of its rectangle "
+                        "are unowned or in the stage-1 footprint"
+                    )
+            out[m & usable] = REGION_CODES[name]
+        return out
+
+
+def _tile_range(v, what: str) -> tuple[int | None, int | None]:
+    if not isinstance(v, (list, tuple)) or len(v) != 2:
+        raise ValueError(f"{what}: expected [lo, hi]")
+    for e in v:
+        if e is not None and (isinstance(e, bool) or not isinstance(e, int)):
+            raise ValueError(f"{what}: bounds must be integers or null")
+    lo, hi = v
+    if lo is not None and hi is not None and lo >= hi:
+        raise ValueError(f"{what}: empty range")
+    return lo, hi
+
+
+def _ranges_overlap(a, b) -> bool:
+    lo = max(-math.inf if a[0] is None else a[0], -math.inf if b[0] is None else b[0])
+    hi = min(math.inf if a[1] is None else a[1], math.inf if b[1] is None else b[1])
+    return lo < hi
+
+
+def _load_field_splits(d: dict) -> FieldSplits:
+    extra = set(d) - {"tracts", "stage1", "unused", "regions"}
+    if extra:
+        raise ValueError(f"unknown keys {sorted(extra)}")
+    tracts = [int(t) for t in d["tracts"]]
+    if len(set(tracts)) != len(tracts):
+        raise ValueError("duplicate tracts")
+    s1 = d["stage1"]
+    stage1 = {
+        "name": str(s1["name"]),
+        "fit": [int(t) for t in s1["fit"]],
+        "val": [int(t) for t in s1["val"]],
+    }
+    buffer_tiles = s1["buffer_tiles"]
+    if (
+        isinstance(buffer_tiles, bool)
+        or not isinstance(buffer_tiles, int)
+        or buffer_tiles < 0
+    ):
+        raise ValueError("stage1.buffer_tiles must be a non-negative integer")
+    unused = [int(t) for t in d.get("unused") or []]
+    members = stage1["fit"] + stage1["val"] + unused
+    if not stage1["fit"] or not stage1["val"]:
+        raise ValueError("stage1 needs fit and val tracts")
+    if len(set(members)) != len(members):
+        raise ValueError("stage1 fit, stage1 val and unused tracts overlap")
+    if not set(members) <= set(tracts):
+        raise ValueError("stage1 or unused tracts are not in tracts")
+    if set(d["regions"]) != set(REGION_CODES):
+        raise ValueError(f"regions must be {sorted(REGION_CODES)}")
+    regions = {}
+    for name, box in d["regions"].items():
+        if set(box) != {"x", "y"}:
+            raise ValueError(f"region {name}: expected x and y ranges")
+        regions[name] = {k: _tile_range(box[k], f"region {name} {k}") for k in "xy"}
+    names = sorted(regions)
+    for i, a in enumerate(names):
+        for b in names[i + 1 :]:
+            if all(_ranges_overlap(regions[a][k], regions[b][k]) for k in "xy"):
+                raise ValueError(f"regions {a} and {b} overlap")
+    return FieldSplits(tracts, stage1, unused, regions, buffer_tiles)
+
+
+def load_splits(path: Path) -> Splits | FieldSplits:
+    """Read a splits YAML and check its rules.
+
+    A file with a ``stage1`` key is a ``FieldSplits`` (``two_stage/splits/dc2_57.yaml``); otherwise
+    a cross-fitted ``Splits`` (``two_stage/splits/dc2_34.yaml``).
+    """
     d = yaml.safe_load(Path(path).read_text())
+    if "stage1" in d:
+        return _load_field_splits(d)
     tracts = [int(t) for t in d["tracts"]]
     if len(set(tracts)) != len(tracts):
         raise ValueError("duplicate tracts")

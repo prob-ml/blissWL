@@ -1,7 +1,8 @@
 """Checks for the DC2 mosaic grid, ownership, resampling, shear rotation and splits.
 
 Run from the repo root: ``python -m pytest images_to_maps/dc2/test_mosaic.py``. Tests that need
-the 34 tracts' WCS read the committed header cache (``two_stage/splits/tract_wcs_dc2_34.json``).
+the tracts' WCS read the committed header caches (``two_stage/splits/tract_wcs_dc2_34.json`` and
+``tract_wcs_dc2_57.json``).
 """
 
 from pathlib import Path
@@ -13,8 +14,11 @@ from scipy import ndimage
 
 from images_to_maps.dc2.mosaic import (
     NATIVE_TILES,
+    REGION_CODES,
     TILE_DEG,
+    FieldSplits,
     MosaicGrid,
+    Splits,
     angular_separation_deg,
     load_splits,
     load_tract_wcs,
@@ -24,11 +28,17 @@ from images_to_maps.dc2.mosaic import (
     resample_area,
     resample_nearest,
     shear_to_grid,
+    tract_footprint,
     world_to_native,
 )
 
 SPLITS = Path(__file__).parent / "two_stage/splits/dc2_34.yaml"
 WCS_CACHE = Path(__file__).parent / "two_stage/splits/tract_wcs_dc2_34.json"
+SPLITS_57 = Path(__file__).parent / "two_stage/splits/dc2_57.yaml"
+WCS_CACHE_57 = Path(__file__).parent / "two_stage/splits/tract_wcs_dc2_57.json"
+NPE_FOLD_E = Path(__file__).parent / "npe_fold/E.yaml"
+# crop images of a tract span these native tile coordinates (4 x 4 interiors + 2-tile border)
+IMAGE_LO, IMAGE_HI = -2.5, NATIVE_TILES + 1.5
 
 
 @pytest.fixture(scope="module")
@@ -250,3 +260,179 @@ def test_regions_are_contiguous_cells(own):
     for code in (0, 1, 2):
         _, n = ndimage.label(reg == code)
         assert n == 1, (code, n)
+
+
+# ---------------------------------------------------------------------------------------------
+# the 57-tract layout: one stage-1 NPE on its own tracts, stage-2 regions as tile rectangles
+
+
+@pytest.fixture(scope="module")
+def splits_57():
+    return load_splits(SPLITS_57)
+
+
+@pytest.fixture(scope="module")
+def tract_wcs_57(splits_57):
+    return load_tract_wcs(splits_57.tracts, cache=WCS_CACHE_57)
+
+
+@pytest.fixture(scope="module")
+def grid_57(tract_wcs_57):
+    return MosaicGrid.covering(tract_wcs_57)
+
+
+@pytest.fixture(scope="module")
+def own_57(splits_57, grid_57, tract_wcs_57):
+    return ownership(grid_57, {t: tract_wcs_57[t] for t in splits_57.owner_tracts})
+
+
+@pytest.fixture(scope="module")
+def region_57(splits_57, grid_57, own_57, tract_wcs_57):
+    return splits_57.region_map(own_57.owner, grid_57, tract_wcs_57)
+
+
+def test_wcs_cache_57_extends_34(tract_wcs, tract_wcs_57):
+    assert len(tract_wcs_57) == 57 and set(tract_wcs) <= set(tract_wcs_57)
+    for t, w in tract_wcs.items():
+        assert w.to_header_string() == tract_wcs_57[t].to_header_string()
+
+
+def test_field_splits(splits_57):
+    s = splits_57
+    assert isinstance(s, FieldSplits) and isinstance(load_splits(SPLITS), Splits)
+    assert len(s.tracts) == 57 and len(s.owner_tracts) == 52
+    assert s.stage1 == {"name": "E", "fit": [3642, 3836, 4034], "val": [4235]}
+    assert s.unused == [3453] and s.buffer_tiles == 2
+    assert not set(s.owner_tracts) & {3642, 3836, 4034, 4235, 3453}
+    assert set(s.summary_source) == set(s.owner_tracts)
+    assert set(s.summary_source.values()) == {"E"}
+    assert s.fold_of(3642) == "E" and s.fold_of(4235) == "E" and s.fold_of(3828) is None
+    assert s.npe_folds == {
+        "E": {"train": s.stage1["fit"], "fit": s.stage1["fit"], "val": s.stage1["val"]}
+    }
+
+
+def test_field_splits_match_npe_config(splits_57):
+    """The config the stage-1 NPE was trained with names the splits file's stage-1 tracts."""
+    dc2 = yaml.safe_load(NPE_FOLD_E.read_text())["surveys"]["dc2"]
+    s1 = splits_57.stage1
+    assert yaml.safe_load(NPE_FOLD_E.read_text())["npe_fold_name"] == s1["name"]
+    assert sorted(dc2["tracts"]) == sorted(s1["fit"] + s1["val"])
+    assert [v["tract"] for v in dc2["split_regions"]["val"]] == s1["val"]
+    assert all(
+        v["rows"] == [0, 26] and v["cols"] == [0, 26]
+        for v in dc2["split_regions"]["val"]
+    )
+    assert dc2["split_regions"]["test"] is None
+
+
+def test_field_splits_errors(tmp_path):
+    d = yaml.safe_load(SPLITS_57.read_text())
+    p = tmp_path / "bad.yaml"
+
+    def fails(match, **change):
+        p.write_text(yaml.safe_dump(dict(d, **change)))
+        with pytest.raises(ValueError, match=match):
+            load_splits(p)
+
+    r = d["regions"]
+    fails("overlap", regions=dict(r, train={"x": [-38, None], "y": [None, None]}))
+    fails("overlap", regions=dict(r, val={"x": [-437, -37], "y": [89, None]}))
+    fails("empty range", regions=dict(r, test={"x": [-37, -437], "y": [-310, 90]}))
+    fails("integers", regions=dict(r, test={"x": [-437.5, -37], "y": [-310, 90]}))
+    fails("regions must be", regions={k: r[k] for k in ("train", "test")})
+    fails("overlap", stage1=dict(d["stage1"], val=[3642]))
+    fails("overlap", unused=[4235])
+    fails("not in tracts", stage1=dict(d["stage1"], val=[9999]))
+    fails("fit and val", stage1=dict(d["stage1"], val=[]))
+    fails("buffer_tiles", stage1=dict(d["stage1"], buffer_tiles=-1))
+    fails("unknown keys", npe_folds={})
+
+
+def test_field_regions(splits_57, grid_57, own_57, region_57, tract_wcs_57):
+    s, reg, owner = splits_57, region_57, own_57.owner
+    assert set(np.unique(owner)) - {-1} == set(s.owner_tracts)
+    # tile counts of the layout (fixed 2026-12-12)
+    n = {k: int((reg == v).sum()) for k, v in REGION_CODES.items()}
+    assert n == {"train": 332130, "val": 48402, "test": 160000}
+    # the test region is a full 400 x 400 square; every region is one connected piece
+    rows, cols = np.nonzero(reg == REGION_CODES["test"])
+    assert rows.max() - rows.min() + 1 == 400 and cols.max() - cols.min() + 1 == 400
+    for code in REGION_CODES.values():
+        assert ndimage.label(reg == code)[1] == 1, code
+    # regions are owned tiles outside the stage-1 footprint
+    foot = s.stage1_footprint(grid_57, tract_wcs_57)
+    assert (owner[reg >= 0] >= 0).all() and not foot[reg >= 0].any()
+    # layout: val is north of the test square in the same columns; train is west of both
+    vr, vc = np.nonzero(reg == REGION_CODES["val"])
+    tc = np.nonzero(reg == REGION_CODES["train"])[1]
+    assert (
+        vr.min() == rows.max() + 1 and vc.min() >= cols.min() and vc.max() <= cols.max()
+    )
+    assert tc.min() == cols.max() + 1
+
+
+def test_field_regions_do_not_depend_on_grid_extent(
+    splits_57, tract_wcs_57, grid_57, region_57
+):
+    big = MosaicGrid.covering(tract_wcs_57, margin=9)
+    own = ownership(big, {t: tract_wcs_57[t] for t in splits_57.owner_tracts})
+    reg = splits_57.region_map(own.owner, big, tract_wcs_57)
+    assert (reg[7:-7, 7:-7] == region_57).all()
+    inner = np.zeros(big.shape, bool)
+    inner[7:-7, 7:-7] = True
+    assert (reg[~inner] == -1).all()
+
+
+def test_field_region_errors(splits_57, grid_57, own_57, tract_wcs_57):
+    # a test square moved onto the stage-1 sky, or off the grid, is refused
+    for dx, match in ((-10, "stage-1 footprint"), (-5000, "beyond the mosaic grid")):
+        box = {"x": (-437 + dx, -37 + dx), "y": (-310, 90)}
+        regions = dict(
+            splits_57.regions, test=box, val={"x": (None, None), "y": (9000, None)}
+        )
+        regions["train"] = {"x": (9000, None), "y": (None, 9000)}
+        s = FieldSplits(
+            splits_57.tracts, splits_57.stage1, splits_57.unused, regions, 2
+        )
+        with pytest.raises(ValueError, match=match):
+            s.region_map(own_57.owner, grid_57, tract_wcs_57)
+    # an ownership map that includes a stage-1 tract is refused
+    own_all = ownership(grid_57, tract_wcs_57)
+    with pytest.raises(ValueError, match="outside owner_tracts"):
+        splits_57.region_map(own_all.owner, grid_57, tract_wcs_57)
+
+
+def test_tract_footprint(grid_57, tract_wcs_57):
+    w = tract_wcs_57[4235]
+    ra, dec = grid_57.tile_centers()
+    r, c = world_to_native(w, ra, dec)
+    inside_images = (r > IMAGE_LO) & (r < IMAGE_HI) & (c > IMAGE_LO) & (c < IMAGE_HI)
+    foot = tract_footprint(grid_57, w, 2)
+    assert foot[
+        inside_images
+    ].all()  # contains every tile centred on a crop-image pixel
+    assert (tract_footprint(grid_57, w, 0) <= foot).all() and foot.sum() < 114**2
+
+
+def test_stage2_tiles_share_no_pixels_with_stage1_images(
+    splits_57, grid_57, region_57, tract_wcs_57
+):
+    """No part of a stage-2 region tile lies in a crop image of a stage-1 tract."""
+    rows, cols = np.nonzero(region_57 >= 0)
+    edge = np.linspace(-0.5, 0.5, 5)
+    dr, dc = (
+        a.ravel() for a in np.meshgrid(edge, edge, indexing="ij")
+    )  # corners, edges, inside
+    checked = 0
+    for t in splits_57.stage1["fit"] + splits_57.stage1["val"]:
+        w = tract_wcs_57[t]
+        # only tiles near the tract can overlap it
+        r0, c0 = world_to_native(w, *grid_57.grid_to_world(rows, cols))
+        near = (np.abs(r0 - 54) < 70) & (np.abs(c0 - 54) < 70)
+        ra, dec = grid_57.grid_to_world(rows[near, None] + dr, cols[near, None] + dc)
+        r, c = world_to_native(w, ra, dec)
+        hit = (r > IMAGE_LO) & (r < IMAGE_HI) & (c > IMAGE_LO) & (c < IMAGE_HI)
+        checked += int(near.sum())
+        assert not hit.any(), t
+    assert checked > 1000  # the test square is next to tract 3642
