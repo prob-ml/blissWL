@@ -1,7 +1,8 @@
-"""Out-of-fold NPE summaries for every tract (two-stage plan, step 4).
+"""NPE summaries for every tract, from an NPE that did not see it (two-stage plan, step 4).
 
-Each tract's summaries come from the NPE named by the splits file (``summary_source``: an NPE
-whose fold excludes the tract). For every tract, all 27 x 27 cached crops are run through that
+Each tract that owns mosaic tiles (``owner_tracts``) gets its summaries from the NPE named by the
+splits file (``summary_source``): with cross-fitted NPEs, the one whose fold excludes the tract;
+with a single stage-1 NPE, that NPE, whose own tracts own no tiles. For every tract, all 27 x 27 cached crops are run through that
 NPE and the 4 x 4 crop interiors are stitched into one 108 x 108 tile map
 (``stitch_npe.stitch_interiors``: rows south to north). Writes ``tract_<t>.npz`` with
 
@@ -10,13 +11,15 @@ NPE and the 4 x 4 crop interiors are stitched into one 108 x 108 tile map
 * ``truth``: (108, 108, 12) the cached true values;
 * ``source``, ``checkpoint``, ``checkpoint_sha256``: which NPE produced them.
 
-The NPE architecture is the one in ``config_train_npe_crossfit.yaml`` (fold k's config); the
-checkpoints are set in ``config_two_stage.yaml`` (``summaries.checkpoints``).
+The NPE architecture is the one in ``config_train_npe_crossfit.yaml`` (NPE k's config,
+``npe_fold/<k>.yaml``, which must name the tracts the splits file gives NPE k); the checkpoints
+are set in ``config_two_stage.yaml`` (``summaries.checkpoints``). A tract whose file already
+holds summaries from the same checkpoint (by SHA-256) is skipped, so an interrupted run resumes.
 
 Usage (from the repo root)::
 
     python -m images_to_maps.dc2.two_stage.cache_npe_summaries \
-        summaries.checkpoints.A=<fold A checkpoint> summaries.checkpoints.B=<fold B checkpoint>
+        summaries.checkpoints.E=<NPE E checkpoint>
 """
 
 import hashlib
@@ -112,10 +115,18 @@ def main(cfg: DictConfig) -> None:
     out_dir = Path(cfg.summaries.native_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    tracts = [int(t) for t in (cfg.summaries.get("tracts") or splits.tracts)]
+    tracts = [int(t) for t in (cfg.summaries.get("tracts") or splits.owner_tracts)]
+    if not set(tracts) <= set(splits.owner_tracts):
+        raise ValueError("summaries.tracts must be tracts that own mosaic tiles")
     for fold in sorted({splits.summary_source[t] for t in tracts}):
         ckpt = Path(cfg.summaries.checkpoints[fold])
         npe_cfg, encoder = load_npe(fold, ckpt, device)
+        seen = splits.npe_folds[fold]["fit"] + splits.npe_folds[fold]["val"]
+        if sorted(npe_cfg.surveys.dc2.tracts) != sorted(seen):
+            raise ValueError(
+                f"NPE {fold}: its config reads tracts {sorted(npe_cfg.surveys.dc2.tracts)}, "
+                f"the splits file says {sorted(seen)}"
+            )
         sha = file_sha256(ckpt)
         LOGGER.info("NPE %s: %s (sha256 %s)", fold, ckpt, sha[:12])
         data_module = instantiate(npe_cfg.train.data_source)
@@ -123,9 +134,15 @@ def main(cfg: DictConfig) -> None:
             f = splits.fold_of(t)
             if f == fold:
                 raise ValueError(f"tract {t} is in NPE {fold}'s own fold")
+            path = out_dir / f"tract_{t}.npz"
+            if path.exists() and str(np.load(path)["checkpoint_sha256"]) == sha:
+                LOGGER.info(
+                    "tract %d: summaries from this checkpoint exist; skipped", t
+                )
+                continue
             mean, sd, truth = tract_summaries(encoder, data_module, t, device)
             np.savez(
-                out_dir / f"tract_{t}.npz",
+                path,
                 mean=mean.astype(np.float32),
                 log_sd=np.log(sd).astype(np.float32),
                 truth=truth.astype(np.float32),
@@ -135,13 +152,7 @@ def main(cfg: DictConfig) -> None:
                 checkpoint_sha256=sha,
                 tract=t,
             )
-            LOGGER.info(
-                "tract %d (fold %s, region %s): summaries from NPE %s",
-                t,
-                f,
-                splits.region_of(t),
-                fold,
-            )
+            LOGGER.info("tract %d (fold %s): summaries from NPE %s", t, f, fold)
 
 
 if __name__ == "__main__":

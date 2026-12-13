@@ -10,14 +10,22 @@ hydra:
     run:
         dir: .
 
+# The tracts and their splits (two_stage/splits/<layout>.yaml):
+#   dc2_57: the 57 cached tracts; one stage-1 NPE (E) on four tracts that stage 2 does not use;
+#           stage-2 regions are rectangles of mosaic tiles, with a 400-tile test square.
+#   dc2_34: the first 34 tracts; cross-fitted stage-1 NPEs (A, B); stage-2 regions are unions of
+#           tract cells. Its products are in results/dc2/two_stage/mosaic; to rebuild them:
+#           layout=dc2_34 paths.output=images_to_maps/results/dc2/two_stage/mosaic
+layout: dc2_57
+
 paths:
     dc2: /nfs/turbo/lsa-regier/dc2_nersc
     dc2_cache: /nfs/turbo/lsa-regier/dc2_wl
     dc2_catalog: /nfs/turbo/lsa-regier/dc2_wl_catalog
     two_stage: images_to_maps/dc2/two_stage
-    splits: ${paths.two_stage}/splits/dc2_34.yaml
-    tract_wcs: ${paths.two_stage}/splits/tract_wcs_dc2_34.json
-    output: images_to_maps/results/dc2/two_stage/mosaic
+    splits: ${paths.two_stage}/splits/${layout}.yaml
+    tract_wcs: ${paths.two_stage}/splits/tract_wcs_${layout}.json
+    output: images_to_maps/results/dc2/two_stage/mosaic57
 
 mosaic:
     ra0: 61.863  # DC2 WFD centre (arXiv:2101.04855, Sec. 2.1)
@@ -44,11 +52,12 @@ crossval:
     output: ${paths.output}/npe_crossval.json
 
 summaries:
-    # step 4: out-of-fold NPE summaries per tract (cache_npe_summaries) and on the mosaic
-    # (build_mosaic_summaries). Set the fold checkpoints once the NPE folds are trained.
-    checkpoints:
+    # step 4: NPE summaries per tract, from an NPE that did not see the tract (cache_npe_summaries),
+    # and on the mosaic (build_mosaic_summaries). Set the checkpoints once the NPEs are trained.
+    checkpoints:  # only the layout's NPEs are read (dc2_57: E; dc2_34: A and B)
         A: ???
         B: ???
+        E: ???
     tracts: null  # all tracts of the splits file
     native_dir: ${paths.output}/npe_summaries
     native_dirs: [ "${summaries.native_dir}" ]  # read by build_mosaic_summaries / check_npe_summaries
@@ -58,13 +67,29 @@ summaries:
     resample: area
     output: ${paths.output}/mosaic_summaries.npz
 
+crop_noise:
+    # step 4 (scan_crop_noise): per-band pixel noise of every cached crop image of the tracts
+    # that own mosaic tiles, for the noise rule of bad_tiles. Reads every crop.
+    tracts: null  # all owner tracts
+    workers: 10
+    dir: ${paths.output}/crop_noise
+
 bad_tiles:
-    # step 4, after the summaries (build_bad_tiles): tiles whose NPE summaries are unusable (blank
-    # images, e.g. the east edge of tract 4023, and crops near very bright objects; both NPEs give
-    # exploding SDs there). A native tile is flagged if any channel's SD exceeds sd_factor x that
-    # channel's median; the flag covers the whole crop interior and every mosaic tile resampled
-    # from it. Excluded tiles belong to no region in stage 2 (decided 2026-12-11).
+    # step 4, after the summaries (build_bad_tiles): tiles whose NPE summaries are unusable.
+    # Excluded tiles belong to no region in stage 2 (decided 2026-12-11). Two rules, each covering
+    # the whole crop interior and every mosaic tile resampled from it:
+    # * SD rule: a native tile is flagged if any channel's NPE SD exceeds sd_factor x that
+    #   channel's median (blank images, e.g. the east edge of tract 4023, and crops near very
+    #   bright objects: the NPEs give exploding SDs there).
+    # * noise rule (noise_tolerance; null to skip, as for dc2_34): a crop is flagged if the pixel
+    #   noise of its whole image differs from the median over all crops by more than this
+    #   fraction in any band (shallow or blank imaging at the edge of the simulation). The measure
+    #   and the 0.3 are those used to drop crops from NPE E's training set
+    #   (splits/npe_exclude_E.txt): on NPE E's four tracts this rule flags 78 of the 79 dropped
+    #   crops and one kept crop near a bright object. Fixed 2026-12-13, before any NPE E
+    #   summaries or stage-2 results on this layout existed.
     sd_factor: 20
+    noise_tolerance: 0.3
     output: ${paths.output}/mosaic_bad_tiles.npz
 
 sample:

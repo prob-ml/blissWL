@@ -2,7 +2,10 @@
 
 Geometry (``truth.geometry``): the grid, each tile's owning tract and fractional native
 (row, col), tile-centre RA/Dec, the shear-rotation angle psi, and region codes (train 0, val 1,
-test 2, unowned -1).
+test 2, none -1). The grid covers every tract of the splits file; tiles are owned by its
+``owner_tracts`` (all tracts, or, with a single stage-1 NPE, all but its tracts and the unused
+ones). ``stage1_footprint`` marks the sky kept out of stage 2 for the stage-1 NPE (all False for
+cross-fitted splits).
 
 Truth (``truth.output``): per-tile plain means of cosmoDC2 ``shear_1``, ``shear_2`` and
 ``convergence`` over galaxies binned by true redshift, with the cache's selection
@@ -26,6 +29,7 @@ import pyarrow.parquet as pq
 from omegaconf import DictConfig
 
 from images_to_maps.dc2.mosaic import (
+    FieldSplits,
     MosaicGrid,
     load_splits,
     load_tract_wcs,
@@ -58,20 +62,28 @@ def build_geometry(cfg: DictConfig):
     grid = MosaicGrid.covering(
         tract_wcs, margin=cfg.mosaic.margin, ra0=cfg.mosaic.ra0, dec0=cfg.mosaic.dec0
     )
-    own = ownership(grid, tract_wcs)
+    own = ownership(grid, {t: tract_wcs[t] for t in splits.owner_tracts})
     ra, dec = grid.tile_centers()
     psi = grid.psi(ra, dec)
-    region = splits.region_map(own.owner)
+    region = splits.region_map(own.owner, grid, tract_wcs)
+    if isinstance(splits, FieldSplits):
+        foot = splits.stage1_footprint(grid, tract_wcs)
+    else:
+        foot = np.zeros(grid.shape, bool)
     LOGGER.info(
-        "grid %s; owned tiles %d; regions %s",
+        "grid %s; %d owner tracts; owned tiles %d; regions %s; owned tiles in no region %d "
+        "(%d in the stage-1 footprint)",
         grid.shape,
+        len(splits.owner_tracts),
         (own.owner >= 0).sum(),
         {
             k: int((region == v).sum())
             for k, v in {"train": 0, "val": 1, "test": 2}.items()
         },
+        ((own.owner >= 0) & (region < 0)).sum(),
+        ((own.owner >= 0) & foot).sum(),
     )
-    return splits, tract_wcs, grid, own, ra, dec, psi, region
+    return splits, tract_wcs, grid, own, ra, dec, psi, region, foot
 
 
 def galaxy_tiles(grid: MosaicGrid, owned: np.ndarray, path: Path):
@@ -95,7 +107,7 @@ def galaxy_tiles(grid: MosaicGrid, owned: np.ndarray, path: Path):
 
 @hydra.main(version_base=None, config_path="..", config_name="config_two_stage")
 def main(cfg: DictConfig) -> None:
-    splits, tract_wcs, grid, own, ra, dec, psi, region = build_geometry(cfg)
+    splits, tract_wcs, grid, own, ra, dec, psi, region, foot = build_geometry(cfg)
     out = Path(cfg.truth.geometry)
     out.parent.mkdir(parents=True, exist_ok=True)
     np.savez(
@@ -108,6 +120,7 @@ def main(cfg: DictConfig) -> None:
         dec=dec,
         psi=psi,
         region=region,
+        stage1_footprint=foot,
         splits=np.array(Path(cfg.paths.splits).read_text()),
     )
     LOGGER.info("wrote %s", out)

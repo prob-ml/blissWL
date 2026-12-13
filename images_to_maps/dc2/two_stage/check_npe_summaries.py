@@ -1,9 +1,11 @@
 """Gates for the out-of-fold NPE summaries (two-stage plan, step 4).
 
-1. Calibration by summary source. For the tracts of each group (fold A, fold B, test), the
-   standardized errors z = (truth - mean) / SD per field and redshift bin: variance, variance
-   with |z| > 4 removed, fraction |z| > 4, and 90% coverage (|z| < 1.645). Stage 2 is trained on
-   folds A and B and tested on the test tracts, so these should agree.
+1. Calibration by group of tracts. The standardized errors z = (truth - mean) / SD per field and
+   redshift bin: variance, variance with |z| > 4 removed, fraction |z| > 4, and 90% coverage
+   (|z| < 1.645). Groups (``tract_groups``): with cross-fitted NPEs, fold A, fold B and the test
+   tracts; with a single stage-1 NPE, each tract goes to the stage-2 region holding most of its
+   mosaic tiles (train, val, test, or none). Stage 2 is trained on some groups and tested on
+   another, so these should agree.
 2. Resampling. For each tract, the convergence power ratio P(mean) / P(truth) and r(l) of the NPE
    mean against truth, on the central 100 x 100 native tiles and on a 100 x 100 mosaic box at the
    tract centre, for both resampling methods. Reported as mosaic / native, averaged over tracts,
@@ -22,7 +24,13 @@ import hydra
 import numpy as np
 from omegaconf import DictConfig
 
-from images_to_maps.dc2.mosaic import MosaicGrid, load_splits, load_tract_wcs
+from images_to_maps.dc2.mosaic import (
+    REGION_CODES,
+    FieldSplits,
+    MosaicGrid,
+    load_splits,
+    load_tract_wcs,
+)
 from images_to_maps.dc2.spectra import TileSpectra
 from images_to_maps.dc2.two_stage.build_mosaic_summaries import (
     mosaic_summaries,
@@ -126,6 +134,24 @@ def resampling(geo, tract_wcs, native, mosaic_truth, methods=("nearest", "area")
     return res
 
 
+def tract_groups(splits, geo, tracts) -> dict[str, list[int]]:
+    """Groups of tracts for the calibration gate (module docstring)."""
+    if isinstance(splits, FieldSplits):
+        names = ["none"] + sorted(
+            REGION_CODES, key=REGION_CODES.get
+        )  # codes -1, 0, 1, 2
+        groups = {name: [] for name in names}
+        for t in tracts:
+            codes = geo["region"][geo["owner"] == t].astype(int) + 1
+            groups[names[np.bincount(codes, minlength=4).argmax()]].append(int(t))
+        return groups
+    return {
+        "fold_A": [t for t in tracts if splits.fold_of(t) == "A"],
+        "fold_B": [t for t in tracts if splits.fold_of(t) == "B"],
+        "test": [t for t in tracts if splits.region_of(t) == "test"],
+    }
+
+
 @hydra.main(version_base=None, config_path="..", config_name="config_two_stage")
 def main(cfg: DictConfig) -> None:
     splits = load_splits(Path(cfg.paths.splits))
@@ -133,12 +159,10 @@ def main(cfg: DictConfig) -> None:
     tracts = sorted(set(np.unique(geo["owner"])) - {-1})
     tract_wcs = load_tract_wcs(tracts, cache=Path(cfg.paths.tract_wcs))
     native = {t: read_native(list(cfg.summaries.native_dirs), t) for t in tracts}
-    groups = {
-        "fold_A": [t for t in tracts if splits.fold_of(t) == "A"],
-        "fold_B": [t for t in tracts if splits.fold_of(t) == "B"],
-        "test": [t for t in tracts if splits.region_of(t) == "test"],
-    }
+    groups = {g: ts for g, ts in tract_groups(splits, geo, tracts).items() if ts}
+    LOGGER.info("calibration groups: %s", {g: len(ts) for g, ts in groups.items()})
     report = {"calibration": {g: calibration(native, ts) for g, ts in groups.items()}}
+    report["groups"] = groups
     truth = np.load(cfg.truth.output)["truth"].astype(np.float64)
     report["resampling"] = resampling(geo, tract_wcs, native, truth)
     path = Path(cfg.paths.output) / "check_npe_summaries.json"
