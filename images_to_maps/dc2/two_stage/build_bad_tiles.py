@@ -1,12 +1,24 @@
 """Flag mosaic tiles whose NPE summaries are unusable (two-stage plan, step 4, after the summaries).
 
-Both fold NPEs fail on crops whose images are blank (e.g. the east edge of tract 4023: no sources,
-NaN PSF parameters) and on a few crops near very bright objects: the posterior SD explodes (up
-to the log-SD clamp) and the mean is far off. Such tiles are excluded from stage 2: they are
-marked as belonging to no region (no summaries shown, not scored, not used to fit the
-standardizer), like tiles outside the mosaic.
+The stage-1 NPEs fail on crops whose images are blank (e.g. the east edge of tract 4023: no
+sources, NaN PSF parameters). Such tiles are excluded from stage 2: they are marked as belonging
+to no region (no summaries shown, not scored, not used to fit the standardizer), like tiles
+outside the mosaic.
 
-Two rules, each on a tract's 108 x 108 native tiles:
+``bad_tiles.rule`` selects the rules, each on a tract's 108 x 108 native tiles:
+
+* ``blank`` (dc2_57, decided 2026-12-14): the blank-band rule alone.
+* ``sd_noise``: the SD rule, plus the noise rule unless ``noise_tolerance`` is null (dc2_34 was
+  built with the SD rule alone). On dc2_57 these also flagged crops of normal, deep imaging that
+  hold bright galaxies or massive halos (extended light inflates the whole-image noise; the NPE
+  SD over a halo exceeds 20x the median, with honest posteriors), which should stay in stage 2.
+
+0. Blank-band rule (``bad_tiles.blank_fraction``), on the crops' pixel noise
+   (``scan_crop_noise``): a crop's 4 x 4 interior is flagged if, in any band, the robust noise of
+   its whole image or of its interior is below the fraction times that band's median noise over
+   all crops of all tracts (the whole-image values), or is not finite: a flat (blank or constant)
+   band. On dc2_57 it flags 62 crops, all at the simulation's edge (crop columns 25-26 of tract
+   3442, 24-26 of 4023).
 
 1. SD rule, on the native per-tract summaries (``summaries.native_dir``): a native tile is
    flagged if, in any of the 12 channels, its posterior SD exceeds ``bad_tiles.sd_factor`` times
@@ -23,10 +35,12 @@ A mosaic tile is excluded if any of its area-resampling points falls in a flagge
 its owning tract (the same points as ``resample_area``), so no excluded native value leaks into a
 kept mosaic tile through the area weighting.
 
-Writes ``bad_tiles.output``: ``bad`` (H, W) bool on the mosaic; ``native_flag`` (n_tracts, 108,
-108), the union of the rules, and ``native_flag_sd``, ``native_flag_noise`` (all False if the
-noise rule is skipped); ``tracts``, ``sd_median`` (12,), ``sd_factor``, ``noise_median``
-(bands,; NaN if skipped), ``noise_tolerance`` (NaN if skipped).
+Writes ``bad_tiles.output``: ``bad`` (H, W) bool on the mosaic; ``rule``; ``native_flag``
+(n_tracts, 108, 108), the union of the selected rules; for the record, each rule's own flags
+whether selected or not, ``native_flag_blank``, ``native_flag_sd``, ``native_flag_noise`` (the
+noise and blank flags all False if the crop noise is not read: ``sd_noise`` with a null
+tolerance); ``tracts``, ``sd_median`` (12,), ``sd_factor``, ``noise_median`` (bands,; NaN if not
+read), ``noise_tolerance``, ``blank_fraction`` (NaN if not set).
 
 Usage (from the repo root)::
 
@@ -86,7 +100,27 @@ def noise_flags(noise: dict, tolerance: float):
     return flags, median
 
 
-def read_crop_noise(noise_dir, tracts) -> dict:
+def blank_flags(noise_image: dict, noise_interior: dict, fraction: float):
+    """(flags {tract: (108, 108) bool}, per-band median noise): crops with a flat band.
+
+    ``noise_image``, ``noise_interior``: {tract: (27, 27, bands)} robust pixel noise of each
+    crop's whole image and of its interior. The median is that of the whole-image values.
+    """
+    median = np.nanmedian(
+        np.concatenate([n.reshape(-1, n.shape[-1]) for n in noise_image.values()]), 0
+    )
+    flags = {}
+    for t, n in noise_image.items():
+        m = noise_interior[t]
+        if n.shape[:2] != (NATIVE_TILES // CROP_INTERIOR,) * 2 or m.shape != n.shape:
+            raise ValueError(f"tract {t}: crop noise of shape {n.shape}, {m.shape}")
+        ok = (n >= fraction * median).all(-1) & (m >= fraction * median).all(-1)
+        crop = ~ok  # also flags non-finite noise
+        flags[t] = np.repeat(np.repeat(crop, CROP_INTERIOR, 0), CROP_INTERIOR, 1)
+    return flags, median
+
+
+def read_crop_noise(noise_dir, tracts, key: str = "noise_image") -> dict:
     out = {}
     for t in tracts:
         path = Path(noise_dir) / f"tract_{t}.npz"
@@ -94,7 +128,7 @@ def read_crop_noise(noise_dir, tracts) -> dict:
             raise FileNotFoundError(
                 f"no crop noise for tract {t}: run scan_crop_noise ({path})"
             )
-        out[t] = np.load(path)["noise_image"].astype(np.float64)
+        out[t] = np.load(path)[key].astype(np.float64)
     return out
 
 
@@ -104,16 +138,38 @@ def main(cfg: DictConfig) -> None:
     owner, region = geo["owner"], geo["region"]
     tracts = sorted(set(np.unique(owner)) - {-1})
     native = {t: read_native(list(cfg.summaries.native_dirs), t) for t in tracts}
+    rule = cfg.bad_tiles.rule
+    if rule not in ("blank", "sd_noise"):
+        raise ValueError(f"unknown bad_tiles.rule {rule}")
     flags_sd, median = native_flags(native, cfg.bad_tiles.sd_factor)
     tolerance = cfg.bad_tiles.get("noise_tolerance")
-    if tolerance is None:
-        flags_noise = {t: np.zeros_like(f) for t, f in flags_sd.items()}
+    fraction = cfg.bad_tiles.get("blank_fraction")
+    zeros = {t: np.zeros_like(f) for t, f in flags_sd.items()}
+    if rule == "sd_noise" and tolerance is None:
+        flags_noise, flags_blank = zeros, zeros
         noise_median = np.full(1, np.nan)
     else:
-        flags_noise, noise_median = noise_flags(
-            read_crop_noise(cfg.crop_noise.dir, tracts), float(tolerance)
+        noise_image = read_crop_noise(cfg.crop_noise.dir, tracts)
+        flags_noise, noise_median = (
+            noise_flags(noise_image, float(tolerance))
+            if tolerance is not None
+            else (zeros, None)
         )
-    flags = {t: flags_sd[t] | flags_noise[t] for t in tracts}
+        flags_blank, noise_median = (
+            blank_flags(
+                noise_image,
+                read_crop_noise(cfg.crop_noise.dir, tracts, "noise_interior"),
+                float(fraction),
+            )
+            if fraction is not None
+            else (zeros, noise_median)
+        )
+        if rule == "blank" and fraction is None:
+            raise ValueError("bad_tiles.rule blank needs bad_tiles.blank_fraction")
+    if rule == "blank":
+        flags = flags_blank
+    else:
+        flags = {t: flags_sd[t] | flags_noise[t] for t in tracts}
 
     grid = MosaicGrid.from_json(geo["grid"])
     own = Ownership(owner, geo["native_row"], geo["native_col"])
@@ -127,7 +183,9 @@ def main(cfg: DictConfig) -> None:
     np.savez(
         out,
         bad=bad,
+        rule=np.array(rule),
         native_flag=np.stack([flags[t] for t in tracts]),
+        native_flag_blank=np.stack([flags_blank[t] for t in tracts]),
         native_flag_sd=np.stack([flags_sd[t] for t in tracts]),
         native_flag_noise=np.stack([flags_noise[t] for t in tracts]),
         tracts=np.array(tracts),
@@ -135,7 +193,9 @@ def main(cfg: DictConfig) -> None:
         sd_factor=cfg.bad_tiles.sd_factor,
         noise_median=noise_median,
         noise_tolerance=np.nan if tolerance is None else float(tolerance),
+        blank_fraction=np.nan if fraction is None else float(fraction),
     )
+    LOGGER.info("rule: %s", rule)
     LOGGER.info("per-channel median SD: %s", np.array2string(median, precision=4))
     LOGGER.info(
         "noise rule: %s; per-band median noise %s",
@@ -143,12 +203,13 @@ def main(cfg: DictConfig) -> None:
         np.array2string(noise_median, precision=4),
     )
     for t in tracts:
-        if flags[t].any() or bad[owner == t].any():
+        if flags[t].any() or bad[owner == t].any() or flags_sd[t].any():
             LOGGER.info(
-                "tract %d: crops flagged %d (SD rule %d, noise rule %d, both %d); "
-                "%d mosaic tiles excluded",
+                "tract %d: crops flagged %d (blank rule %d, SD rule %d, noise rule %d, "
+                "SD and noise %d); %d mosaic tiles excluded",
                 t,
                 flags[t].sum() // CROP_INTERIOR**2,
+                flags_blank[t].sum() // CROP_INTERIOR**2,
                 flags_sd[t].sum() // CROP_INTERIOR**2,
                 flags_noise[t].sum() // CROP_INTERIOR**2,
                 (flags_sd[t] & flags_noise[t]).sum() // CROP_INTERIOR**2,

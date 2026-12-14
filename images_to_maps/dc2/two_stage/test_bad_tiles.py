@@ -6,7 +6,11 @@ Run from the repo root: ``python -m pytest images_to_maps/dc2/two_stage/test_bad
 import numpy as np
 import pytest
 
-from images_to_maps.dc2.two_stage.build_bad_tiles import native_flags, noise_flags
+from images_to_maps.dc2.two_stage.build_bad_tiles import (
+    blank_flags,
+    native_flags,
+    noise_flags,
+)
 
 
 def crops(flag):
@@ -50,3 +54,21 @@ def test_sd_flags():
     np.testing.assert_allclose(median, 1.0, rtol=0.02)
     assert not flags[1].any()
     assert sorted(zip(*np.nonzero(crops(flags[2])))) == [(10, 21)]
+
+
+def test_blank_flags():
+    rng = np.random.default_rng(2)
+    base = np.array([0.08, 0.03, 0.035, 0.064, 0.16, 0.27])
+    image = {t: base * rng.uniform(0.9, 1.1, (27, 27, 6)) for t in (1, 2)}
+    interior = {t: n * rng.uniform(0.9, 1.1, n.shape) for t, n in image.items()}
+    image[1][2, 3, 4] = 0.0  # a flat band over the whole image
+    interior[1][4, 5, 0] = 0.01 * base[0]  # a flat band in the interior only
+    image[2][6, 7] *= 5.0  # shallow in every band: kept
+    image[2][8, 9, 1] *= 0.6  # low, but above the fraction: kept
+    interior[2][10, 11, 2] = np.nan  # unreadable
+    flags, median = blank_flags(image, interior, 0.5)
+    np.testing.assert_allclose(median, base, rtol=0.02)
+    assert sorted(zip(*np.nonzero(crops(flags[1])))) == [(2, 3), (4, 5)]
+    assert sorted(zip(*np.nonzero(crops(flags[2])))) == [(10, 11)]
+    with pytest.raises(ValueError, match="crop noise of shape"):
+        blank_flags({1: np.ones((27, 27, 6))}, {1: np.ones((27, 27, 5))}, 0.5)
