@@ -20,9 +20,13 @@ hydra:
     run:
         dir: .
 
+# The mosaic products to train on (results/dc2/two_stage/<mosaic_name>): mosaic57 is the 57-tract
+# layout (splits/dc2_57.yaml, stage-1 NPE E); mosaic is the 34-tract layout (dc2_34, NPEs A and B).
+mosaic_name: mosaic57
+
 paths:
     output: images_to_maps
-    mosaic: images_to_maps/results/dc2/two_stage/mosaic
+    mosaic: images_to_maps/results/dc2/two_stage/${mosaic_name}
 
 arm:  # 64-tile windows; 4 levels so the receptive field covers the window
     window: 64
@@ -66,7 +70,7 @@ train:
             _target_: lightning.pytorch.loggers.TensorBoardLogger
             save_dir: ${paths.output}
             name: results/dc2/two_stage/field_flow
-            version: mosaic_w${arm.window}_l${arm.levels}_b${data.batch_size}
+            version: ${mosaic_name}_w${arm.window}_l${arm.levels}_b${data.batch_size}
             default_hp_metric: false
         max_epochs: 60  # 60k steps, as the pilot; also the length of the cosine schedule (T_max)
         limit_train_batches: 1000  # steps per epoch
@@ -92,6 +96,12 @@ train:
             save_top_k: 1
             save_on_train_epoch_end: false
             enable_version_counter: false
+        early_stopping:  # added 2026-12-13: the 34-tract runs overfit from epoch 4-12 on
+            _target_: lightning.pytorch.callbacks.EarlyStopping
+            monitor: val/loss
+            mode: min
+            patience: 10  # epochs without a new best val/loss
+            check_on_train_epoch_end: false
     data_source: ${data}
     encoder: ${module}  # images_to_maps.dc2.train instantiates train.encoder
     seed: 0

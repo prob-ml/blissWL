@@ -26,3 +26,6 @@ train:
         gradient_clip_val: 1.0
         logger:
             version: portcheck_phase2_large
+    callbacks:
+        early_stopping:
+            patience: 1000000  # off: the port check ran without early stopping
