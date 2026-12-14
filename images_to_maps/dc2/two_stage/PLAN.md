@@ -377,3 +377,24 @@ scripts that use it are updated in place, using nbformat for notebooks:
   rectangle (`results/twostage_fieldflow_test.ipynb`) to see the large scales. Test-region
   results from here on are therefore not blind: later choices (schedule, window, regularization)
   are made having seen them.
+- **57-tract layout (2026-12-12 to 14; user's design).** One stage-1 NPE (E) instead of
+  cross-fitting: fit on tracts 3642, 3836, 4034, validated on 4235; stage 2 uses none of that
+  sky (`splits/dc2_57.yaml`, `FieldSplits`; tract 3453 unused). Stage-2 regions are rectangles
+  of mosaic tiles on the 570 x 1265 grid of the 57 cached tracts: test a 400 x 400 square
+  (rows 40-439, cols 196-595), val the strip north of it, train everything west; 332,130 /
+  48,402 / 160,000 tiles. Products in `results/dc2/two_stage/mosaic57`; the 34-tract products
+  stay in `mosaic` (`layout=dc2_34`). 24 neighbour catalogs were added to `dc2_wl_catalog` so no
+  owned tile lacks truth. Of the test square, 50,914 tiles were in the 34-tract test region
+  (already scored) and 31,056 in its val band.
+- NPE E (`single_E_512_cosine80`, 80 epochs): best val -39.52 at epoch 64 (folds A/B: -39.99 /
+  -39.79 on their own val tracts); copy with sha256 in `mosaic57/npe_checkpoints/`. On the AJ
+  test square of tract 3828 (unseen by E): kappa r 0.50/0.67/0.72/0.66, AJ 0.63/0.72/0.75/0.74.
+- Step 4 on the 57-tract layout (2026-12-14): summaries for the 52 owner tracts (one checkpoint
+  hash) and the crop-noise scan, run together (5.6 h). Gates: r(mosaic, native) >= 0.9933 per
+  tract; shear rotation within 0.4 deg of psi in all eight column blocks; area resampling keeps
+  r(l) at 0.99-1.01 of native. Calibration of kappa by region group: 90% coverage 0.88-0.92,
+  variance of z 0.90-1.14. Per-tract kappa r (52 tracts), median 0.65/0.76/0.77/0.71, lowest
+  in tract 4023 (0.40-0.47). Bad tiles (`mosaic_bad_tiles.npz`; SD rule and noise rule): 3,817
+  mosaic tiles, train 3,714 (mostly the west ends of tracts 3442 and 4023: 79 and 120 crops by
+  the noise rule), val 52, test 51. The two test clusters (cols 237-247) cut the largest clean
+  test rectangle to 400 x 348 (cols 248-595).
