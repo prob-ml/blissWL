@@ -8,12 +8,13 @@ seed from the posterior run.
 
 Writes ``<output>``: ``samples`` (S, 4, h, w) convergence; ``box`` (row0, row1, col0, col1) of the
 bounding box in the mosaic; ``region``, ``truth`` (h, w, 12; grid-frame shear), ``mean``,
-``log_sd`` on the box; and the checkpoint, seed, steps and prior flag.
+``log_sd`` on the box; and the checkpoint, seed, steps, ODE method and prior flag.
 
 Usage (from the repo root)::
 
     python -m images_to_maps.dc2.two_stage.sample_mosaic sample.checkpoint=<ckpt> \
         sample.output=<path>.npz [sample.prior=true sample.seed=<other seed>]
+        [sample.method=euler|midpoint|rk4 sample.n_steps=<n>]
 """
 
 import logging
@@ -57,9 +58,12 @@ def main(cfg: DictConfig) -> None:
     if s.prior:
         cond[:N_SUMMARY] = 0.0
         cond[N_SUMMARY + 1] = 0.0
+    method = s.get(
+        "method", "midpoint"
+    )  # files written before 2026-12-14 used midpoint
     gen = torch.Generator(device=device).manual_seed(int(s.seed))
     LOGGER.info(
-        "box rows %d-%d cols %d-%d (%d x %d tiles); %d samples, %d steps, prior=%s",
+        "box rows %d-%d cols %d-%d (%d x %d tiles); %d samples, %d steps (%s), prior=%s",
         r0,
         r1,
         c0,
@@ -68,10 +72,16 @@ def main(cfg: DictConfig) -> None:
         c1 - c0,
         s.n_samples,
         s.n_steps,
+        method,
         s.prior,
     )
     samples = module.sample(
-        cond, int(s.n_samples), int(s.n_steps), gen, batch=int(s.batch)
+        cond,
+        int(s.n_samples),
+        int(s.n_steps),
+        gen,
+        batch=int(s.batch),
+        method=method,
     )
     samples = samples * cond[N_SUMMARY][None, None]  # zero on invalid tiles
     truth = np.load(cfg.truth.output)["truth"][r0:r1, c0:c1]
@@ -89,6 +99,7 @@ def main(cfg: DictConfig) -> None:
         checkpoint=str(s.checkpoint),
         seed=int(s.seed),
         n_steps=int(s.n_steps),
+        method=method,
         prior=bool(s.prior),
     )
     LOGGER.info("wrote %s", out)

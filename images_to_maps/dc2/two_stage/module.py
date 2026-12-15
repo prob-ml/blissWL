@@ -188,10 +188,17 @@ class FieldFlowModule(LightningModule):
         n_steps: int,
         generator: torch.Generator,
         batch: int = 16,
+        method: str = "midpoint",
     ):
         """Convergence samples (n_samples, N_BINS, H, W), de-standardized, from one whole map's cond."""
         z = sample_field(
-            self.eval_net, cond, n_samples, n_steps, generator, batch=batch
+            self.eval_net,
+            cond,
+            n_samples,
+            n_steps,
+            generator,
+            batch=batch,
+            method=method,
         )
         rms = torch.as_tensor(
             self.standardizer.kappa_rms, dtype=z.dtype, device=z.device

@@ -287,6 +287,26 @@ def flow_matching_loss(
     return (((pred - (z1 - z0)) ** 2) * m).sum() / (m.sum() * N_BINS).clamp_min(1.0)
 
 
+ODE_METHODS = ("euler", "midpoint", "rk4")
+
+
+def ode_step(vel, z: Tensor, t: Tensor, dt: float, method: str) -> Tensor:
+    """One step of dz/dt = vel(z, t) from t to t + dt (``t`` a per-sample tensor)."""
+    if method == "euler":
+        return z + dt * vel(z, t)
+    if method == "midpoint":
+        v = vel(z, t)
+        z_mid = z + 0.5 * dt * v
+        return z + dt * vel(z_mid, t + 0.5 * dt)
+    if method == "rk4":
+        k1 = vel(z, t)
+        k2 = vel(z + 0.5 * dt * k1, t + 0.5 * dt)
+        k3 = vel(z + 0.5 * dt * k2, t + 0.5 * dt)
+        k4 = vel(z + dt * k3, t + dt)
+        return z + dt / 6.0 * (k1 + 2.0 * k2 + 2.0 * k3 + k4)
+    raise ValueError(f"unknown ODE method {method!r}; one of {ODE_METHODS}")
+
+
 @torch.no_grad()
 def sample_field(
     net: FieldVelocityNet,
@@ -295,13 +315,22 @@ def sample_field(
     n_steps: int,
     generator: torch.Generator,
     batch: int = 16,
+    method: str = "midpoint",
 ) -> Tensor:
-    """Posterior samples (n_samples, N_BINS, H, W) of standardized convergence, midpoint ODE.
+    """Posterior samples (n_samples, N_BINS, H, W) of standardized convergence.
+
+    The flow ODE dz/dt = v(z, t | cond) is integrated from t = 0 (Gaussian noise) to 1 in
+    ``n_steps`` equal steps by ``method`` (``ODE_METHODS``): ``euler`` (1 network evaluation per
+    step, first order), ``midpoint`` (2, second order; the default) or ``rk4`` (classical
+    Runge-Kutta, 4, fourth order). The only random draw is the starting noise, so a given
+    generator seed starts every method from the same noise.
 
     ``cond`` (N_COND, H, W) is one whole map; it is zero-padded to the network's multiple and
     the padding is marked invalid (zeros), exactly like the tiles outside a training window's
     tract. The state is held at zero on invalid tiles.
     """
+    if method not in ODE_METHODS:
+        raise ValueError(f"unknown ODE method {method!r}; one of {ODE_METHODS}")
     m = net.pad_multiple
     h, w = cond.shape[-2:]
     ph, pw = (-h) % m, (-w) % m
@@ -320,9 +349,6 @@ def sample_field(
         dt = 1.0 / n_steps
         for i in range(n_steps):
             t0 = torch.full((n,), i * dt, device=cond.device)
-            v = net(z, c, t0) * valid
-            z_mid = z + 0.5 * dt * v
-            v = net(z_mid, c, t0 + 0.5 * dt) * valid
-            z = z + dt * v
+            z = ode_step(lambda zz, tt: net(zz, c, tt) * valid, z, t0, dt, method)
         out.append(z[..., :h, :w])
     return torch.cat(out)

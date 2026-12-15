@@ -398,3 +398,16 @@ scripts that use it are updated in place, using nbformat for notebooks:
   mosaic tiles, train 3,714 (mostly the west ends of tracts 3442 and 4023: 79 and 120 crops by
   the noise rule), val 52, test 51. The two test clusters (cols 237-247) cut the largest clean
   test rectangle to 400 x 348 (cols 248-595).
+- ODE integrator for stage-2 sampling (2026-12-14; baseline run `mosaic57_w64_l4_b64_blank`, epoch 4):
+  `sample.method` = euler | midpoint | rk4 added (default midpoint; the default reproduces earlier
+  samples bit for bit). Same-seed runs at 10-160 network evaluations (NFE) on the validation strip
+  against midpoint 80 steps: Euler is far off at every cost (e.g. 20 NFE: 14% of the posterior SD
+  per sample, 17-36% in power and block spread/skill); RK4 is worse than midpoint at equal NFE
+  (5 steps: 6%; 10 steps: 4%); midpoint 10 (20 NFE) differs by 2.8% of the SD, 1.6% in variance,
+  0.8% in power and up to 4.7% in 32-tile block spread/skill. Convergence is slow and stalls near
+  0.5-1% of the SD (midpoint 40/80 and RK4 20/40 agree pairwise to 0.4-0.8%; midpoint 80 vs RK4 40
+  1.0%, not hardware noise: the same run on three GPUs is bit-identical). On the test square,
+  midpoint 40 changes r, RMSE, 90% coverage, r(l) and the power ratios by <= 0.01 and spread/skill
+  by 1-2%; the large-scale overconfidence (64-tile spread/skill 0.25-0.57) is the model's, not the
+  integrator's. Midpoint 10 kept (user's decision); the pre-registered rule (cheapest setting within
+  5%/2% of the reference) would have chosen 80 NFE at 4x the cost.

@@ -104,6 +104,9 @@ sample:
     output: ???
     n_samples: 200
     n_steps: 10
+    # ODE integrator: euler | midpoint | rk4 (field_flow.ODE_METHODS). Midpoint, 10 steps kept after a
+    # comparison on 2026-12-14 (PLAN.md): finer settings changed no figure statistic by more than ~0.01
+    method: midpoint
     batch: 4
     seed: 20261208  # posterior; use a different seed for prior=true
     prior: false
