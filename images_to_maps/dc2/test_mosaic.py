@@ -2,7 +2,7 @@
 
 Run from the repo root: ``python -m pytest images_to_maps/dc2/test_mosaic.py``. Tests that need
 the tracts' WCS read the committed header caches (``two_stage/splits/tract_wcs_dc2_34.json`` and
-``tract_wcs_dc2_57.json``).
+``tract_wcs_dc2_57.json``, ``tract_wcs_dc2_102.json``).
 """
 
 from pathlib import Path
@@ -436,3 +436,93 @@ def test_stage2_tiles_share_no_pixels_with_stage1_images(
         checked += int(near.sum())
         assert not hit.any(), t
     assert checked > 1000  # the test square is next to tract 3642
+
+
+# ---------------------------------------------------------------------------------------------
+# the 102-tract layout: the 57-tract layout plus training tracts north and south of it
+
+SPLITS_102 = SPLITS_57.parent / "dc2_102.yaml"
+
+
+@pytest.fixture(scope="module")
+def layout_102():
+    s = load_splits(SPLITS_102)
+    w = load_tract_wcs(s.tracts, cache=SPLITS_57.parent / "tract_wcs_dc2_102.json")
+    g = MosaicGrid.covering(w)
+    own = s.ownership(g, w)
+    return s, w, g, own, s.region_map(own.owner, g, w)
+
+
+def test_extension_keeps_the_57_tract_layout(
+    layout_102, splits_57, tract_wcs_57, grid_57, own_57, region_57
+):
+    s, w, g, own, reg = layout_102
+    assert (s.stage1, s.unused, s.regions, s.buffer_tiles) == (
+        splits_57.stage1,
+        splits_57.unused,
+        splits_57.regions,
+        splits_57.buffer_tiles,
+    )
+    assert set(s.tracts) - set(s.extension_tracts) == set(splits_57.tracts)
+    assert len(s.extension_tracts) == 45 and len(s.owner_tracts) == 97
+    for t in splits_57.tracts:
+        assert w[t].to_header_string() == tract_wcs_57[t].to_header_string()
+    r, c = grid_57.y_min - g.y_min, grid_57.x_min - g.x_min
+    sl = (slice(r, r + grid_57.height), slice(c, c + grid_57.width))
+    old = own_57.owner >= 0
+    assert (own.owner[sl][old] == own_57.owner[old]).all()
+    assert (own.native_row[sl][old] == own_57.native_row[old]).all()
+    assert (own.native_col[sl][old] == own_57.native_col[old]).all()
+    assert (reg[sl][old] == region_57[old]).all()
+    # val and test have no other tiles; without an extension the method is the plain rule
+    for k in ("val", "test"):
+        assert (reg == REGION_CODES[k]).sum() == (region_57 == REGION_CODES[k]).sum()
+    plain = splits_57.ownership(grid_57, tract_wcs_57)
+    assert (plain.owner == own_57.owner).all()
+
+
+def test_extension_gap_and_stage1_sky(layout_102):
+    s, w, g, own, reg = layout_102
+    new = np.isin(own.owner, s.extension_tracts)
+    train = new & (reg == REGION_CODES["train"])
+    assert train.sum() > 400_000 and (reg[new & ~train] == -1).all()
+    assert not (train & s.stage1_footprint(g, w)).any()
+    held = np.argwhere(np.isin(reg, (REGION_CODES["val"], REGION_CODES["test"])))
+    # Chebyshev distance to the held-out tiles, by brute force on a random subset and its nearest
+    rng = np.random.default_rng(0)
+    pts = np.argwhere(train)
+    d = np.array(
+        [np.abs(held - p).max(1).min() for p in pts[rng.choice(len(pts), 400)]]
+    )
+    assert d.min() > 64
+    near = np.argwhere(new & ~train & ~s.stage1_footprint(g, w, extra_tiles=1))
+    d = np.array(
+        [np.abs(held - p).max(1).min() for p in near[rng.choice(len(near), 400)]]
+    )
+    assert d.max() <= 64
+
+
+def test_extension_shares_no_pixels_with_stage1_images(layout_102):
+    s, w, g, own, reg = layout_102
+    rows, cols = np.nonzero(
+        np.isin(own.owner, s.extension_tracts) & (reg == REGION_CODES["train"])
+    )
+    for t in s.stage1["fit"] + s.stage1["val"]:
+        for dr in (-0.5, 0.0, 0.5):
+            for dc in (-0.5, 0.0, 0.5):
+                r, c = world_to_native(w[t], *g.grid_to_world(rows + dr, cols + dc))
+                hit = (r > IMAGE_LO) & (r < IMAGE_HI) & (c > IMAGE_LO) & (c < IMAGE_HI)
+                assert not hit.any(), t
+
+
+def test_extension_errors(tmp_path):
+    def load(**kw):
+        d = yaml.safe_load(SPLITS_102.read_text())
+        d["extension"].update(kw)
+        p = tmp_path / "s.yaml"
+        p.write_text(yaml.safe_dump(d))
+        return load_splits(p)
+
+    for bad in ({"gap_tiles": -1}, {"tracts": [3642]}, {"tracts": [1]}, {"tracts": []}):
+        with pytest.raises(ValueError):
+            load(**bad)

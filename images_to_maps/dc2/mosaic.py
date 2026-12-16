@@ -24,7 +24,9 @@ the tracts whose tile grid covers it (``ownership``).
 Splits come in two layouts (``load_splits``): ``Splits``, where stage-2 regions are unions of tract
 cells and the stage-1 NPEs are cross-fitted (``two_stage/splits/dc2_34.yaml``), and
 ``FieldSplits``, where one stage-1 NPE has its own tracts, kept out of stage 2, and the stage-2
-regions are rectangles of mosaic tiles (``two_stage/splits/dc2_57.yaml``).
+regions are rectangles of mosaic tiles (``two_stage/splits/dc2_57.yaml``). A ``FieldSplits`` can
+be extended with further training tracts that leave every original tile as it was
+(``two_stage/splits/dc2_102.yaml``).
 """
 
 from __future__ import annotations
@@ -38,6 +40,7 @@ from pathlib import Path
 import numpy as np
 import yaml
 from astropy.wcs import WCS
+from scipy import ndimage
 
 from images_to_maps.dc2.utils import wcs_from_wcs_header_str
 
@@ -436,6 +439,12 @@ class FieldSplits:
       same sky whatever the grid's extent. Rectangles do not overlap. A region is the owned
       tiles of its rectangle outside the stage-1 footprint; a rectangle bounded on all four
       sides (the test square) must consist of such tiles only.
+    * ``extension`` (optional): ``tracts`` added to a layout for training only, and
+      ``gap_tiles``. The other tracts are the base layout. Extension tracts own only tiles that no
+      base tract owns, and the rectangles select base-owned tiles only, so the base layout's
+      tiles keep their owner and region. An extension tile more than
+      ``buffer_tiles + 1`` tiles from the stage-1 tracts is a train tile if no val or test tile is within ``gap_tiles`` rows and columns of it, else
+      it is in no region.
     """
 
     tracts: list[int]
@@ -443,6 +452,27 @@ class FieldSplits:
     unused: list[int]
     regions: dict[str, dict[str, tuple[int | None, int | None]]]
     buffer_tiles: int
+    extension: dict | None = None
+
+    @property
+    def extension_tracts(self) -> list[int]:
+        return list(self.extension["tracts"]) if self.extension else []
+
+    def ownership(self, grid: MosaicGrid, tract_wcs: dict[int, WCS]) -> Ownership:
+        """Nearest tract centre among the base owner tracts; extension tracts fill the rest."""
+        ext = set(self.extension_tracts)
+        own = ownership(
+            grid, {t: tract_wcs[t] for t in self.owner_tracts if t not in ext}
+        )
+        if not ext:
+            return own
+        new = ownership(grid, {t: tract_wcs[t] for t in ext})
+        keep = own.owner >= 0
+        return Ownership(
+            np.where(keep, own.owner, new.owner),
+            np.where(keep, own.native_row, new.native_row),
+            np.where(keep, own.native_col, new.native_col),
+        )
 
     @property
     def owner_tracts(self) -> list[int]:
@@ -463,12 +493,12 @@ class FieldSplits:
         return f["name"] if tract in f["fit"] or tract in f["val"] else None
 
     def stage1_footprint(
-        self, grid: MosaicGrid, tract_wcs: dict[int, WCS]
+        self, grid: MosaicGrid, tract_wcs: dict[int, WCS], extra_tiles: int = 0
     ) -> np.ndarray:
-        """(H, W) bool: sky within ``buffer_tiles`` of a stage-1 tract."""
+        """(H, W) bool: sky within ``buffer_tiles + extra_tiles`` of a stage-1 tract."""
         foot = np.zeros(grid.shape, bool)
         for t in self.stage1["fit"] + self.stage1["val"]:
-            foot |= tract_footprint(grid, tract_wcs[t], self.buffer_tiles)
+            foot |= tract_footprint(grid, tract_wcs[t], self.buffer_tiles + extra_tiles)
         return foot
 
     def region_map(
@@ -480,6 +510,8 @@ class FieldSplits:
         if not set(np.unique(owner)) - {-1} <= set(self.owner_tracts):
             raise ValueError("the ownership map has owners outside owner_tracts")
         usable = (owner >= 0) & ~self.stage1_footprint(grid, tract_wcs)
+        extended = np.isin(owner, self.extension_tracts) & usable
+        usable &= ~extended  # the rectangles select tiles of the base layout only
         y, x = np.mgrid[0 : grid.height, 0 : grid.width]
         x, y = x + grid.x_min, y + grid.y_min
         out = np.full(owner.shape, -1, np.int8)
@@ -500,6 +532,14 @@ class FieldSplits:
                         "are unowned or in the stage-1 footprint"
                     )
             out[m & usable] = REGION_CODES[name]
+        if self.extension:
+            held_out = np.isin(out, (REGION_CODES["val"], REGION_CODES["test"]))
+            size = 2 * self.extension["gap_tiles"] + 1
+            # one more tile of buffer, so that no part of a tile lies in a stage-1 crop image
+            # (``tract_footprint``: a tile just outside the footprint can overlap them by half)
+            extended &= ~self.stage1_footprint(grid, tract_wcs, extra_tiles=1)
+            near = ndimage.maximum_filter(held_out, size=size, mode="constant", cval=0)
+            out[extended & ~near] = REGION_CODES["train"]
         return out
 
 
@@ -522,7 +562,7 @@ def _ranges_overlap(a, b) -> bool:
 
 
 def _load_field_splits(d: dict) -> FieldSplits:
-    extra = set(d) - {"tracts", "stage1", "unused", "regions"}
+    extra = set(d) - {"tracts", "stage1", "unused", "regions", "extension"}
     if extra:
         raise ValueError(f"unknown keys {sorted(extra)}")
     tracts = [int(t) for t in d["tracts"]]
@@ -561,7 +601,20 @@ def _load_field_splits(d: dict) -> FieldSplits:
         for b in names[i + 1 :]:
             if all(_ranges_overlap(regions[a][k], regions[b][k]) for k in "xy"):
                 raise ValueError(f"regions {a} and {b} overlap")
-    return FieldSplits(tracts, stage1, unused, regions, buffer_tiles)
+    extension = None
+    if "extension" in d:
+        e = d["extension"]
+        if set(e) != {"tracts", "gap_tiles"}:
+            raise ValueError("extension: expected tracts and gap_tiles")
+        ext, gap = [int(t) for t in e["tracts"]], e["gap_tiles"]
+        if isinstance(gap, bool) or not isinstance(gap, int) or gap < 0:
+            raise ValueError("extension.gap_tiles must be a non-negative integer")
+        if not ext or len(set(ext)) != len(ext) or not set(ext) <= set(tracts):
+            raise ValueError("extension tracts must be distinct members of tracts")
+        if set(ext) & set(members):
+            raise ValueError("extension tracts cannot be stage1 or unused tracts")
+        extension = {"tracts": ext, "gap_tiles": gap}
+    return FieldSplits(tracts, stage1, unused, regions, buffer_tiles, extension)
 
 
 def load_splits(path: Path) -> Splits | FieldSplits:

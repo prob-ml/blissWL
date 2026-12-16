@@ -62,7 +62,10 @@ def build_geometry(cfg: DictConfig):
     grid = MosaicGrid.covering(
         tract_wcs, margin=cfg.mosaic.margin, ra0=cfg.mosaic.ra0, dec0=cfg.mosaic.dec0
     )
-    own = ownership(grid, {t: tract_wcs[t] for t in splits.owner_tracts})
+    if isinstance(splits, FieldSplits):
+        own = splits.ownership(grid, tract_wcs)
+    else:
+        own = ownership(grid, {t: tract_wcs[t] for t in splits.owner_tracts})
     ra, dec = grid.tile_centers()
     psi = grid.psi(ra, dec)
     region = splits.region_map(own.owner, grid, tract_wcs)
