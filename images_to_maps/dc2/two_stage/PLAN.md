@@ -411,3 +411,31 @@ scripts that use it are updated in place, using nbformat for notebooks:
   by 1-2%; the large-scale overconfidence (64-tile spread/skill 0.25-0.57) is the model's, not the
   integrator's. Midpoint 10 kept (user's decision); the pre-registered rule (cheapest setting within
   5%/2% of the reference) would have chosen 80 NFE at 4x the cost.
+- 102-tract layout (2026-12-15/16; `splits/dc2_102.yaml`, products in `results/dc2/two_stage/mosaic102`):
+  45 cached tracts (two rows north, two south) added for stage-2 training only; train 153.0 deg^2
+  (67.2 before), val and test tiles unchanged. Stage-1 summaries of the new tracts match the old
+  ones in quality; 2,623 train tiles (0.35%) flagged bad, none in val or test. The truth check
+  failed narrowly (shear rotation 1.01 deg vs 1.00 deg in the eastern block, from large-scale
+  shear of mass outside the footprint); a high-pass version passed (max 0.05 deg). Run
+  `mosaic102_w64_l4_b64` (settings of the 57-tract run): best val 0.4166 at epoch 11, stopped after
+  epoch 21. On the test square (200 samples, midpoint 10), against the 57-tract run: r of the
+  posterior mean 0.705/0.790/0.802/0.748 (0.702/0.78/0.786/0.724); 55' block spread/skill
+  0.36/0.55/0.50/0.39 (0.25/0.57/0.36/0.26); 90% coverage of Gaussian-smoothed kappa (sigma 8')
+  0.83/0.85/0.84/0.83 (0.78/0.86/0.83/0.78). Remaining large-scale deficit: in bins 1-2 sample power
+  is 0.68-0.98 of the truth's at l < 1600 and spread/skill 0.60-0.90 there; the mean-kappa offset of
+  the square changes sign between runs. Notebook `results/twostage102_fieldflow_test.ipynb`.
+- `smoothed_calibration.py` (2026-12-16): credible intervals and coverage of Gaussian-smoothed
+  convergence (unsmoothed, sigma 4' and 8'; normalized convolution over the tiles shown to the
+  sampler; tiles with kernel weight >= 0.99 inside it scored; rank intervals). Figures
+  `<prefix>_<run>_{credibleintervals,coverageprobs}_smoothed_kappa.png` for both runs above.
+- 128-tile windows (2026-12-16; `mosaic102_w128_l4_b16`, batch 16 so each step sees as many tiles;
+  else as the 64-tile run): lower best val loss (0.4087, epoch 14; not comparable across window
+  sizes) but worse on the test square at every scale (per-tile coverage 0.88; sigma 8' coverage
+  0.67/0.72/0.79/0.77; 55' spread/skill 0.17-0.30) and much better on two training-sky squares (55'
+  spread/skill 0.60-0.87 vs 0.21-0.35). Larger windows fit the training sky's large scales rather
+  than generalizing; not pursued. EMA weights of the 64-tile run (`eval_weights=ema`, val 0.4149):
+  slightly worse calibration (sigma 8' coverage 0.78/0.83/0.84/0.84), raw weights kept.
+- Edge bands (2026-12-16, `scratch/edgeleak`): on the test square, the band along the edge that
+  borders training is not more accurate than the bands along the other edges (16-tile bands, both
+  runs), so no sign that training next to the test square helps it. All samples to this date were
+  drawn with the val and test summaries shown together (one box).
