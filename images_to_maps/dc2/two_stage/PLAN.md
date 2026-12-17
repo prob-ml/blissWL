@@ -439,3 +439,20 @@ scripts that use it are updated in place, using nbformat for notebooks:
   borders training is not more accurate than the bands along the other edges (16-tile bands, both
   runs), so no sign that training next to the test square helps it. All samples to this date were
   drawn with the val and test summaries shown together (one box).
+- dc2_102g layout (2026-12-17; `splits/dc2_102g.yaml`, products in `results/dc2/two_stage/mosaic102g`): val 18.1
+  deg^2 (tracts 4435-4439 added over the strip's width), a 64-tile gap between train and both val and test (base
+  tracts too), train 135.0 deg^2. Every mosaic product is identical to mosaic102's except the region map. From
+  here on samples are test-only (`sample.regions=[test]`) and validation windows show val summaries only
+  (`data.val_visible=[val]`). Re-sampling the 102-tract run test-only changed r and coverage on the square by
+  <= 0.005 (the north band included), so its earlier results stand; it is the baseline below.
+- Run `mosaic102g_w64_l4_b64` (settings of `mosaic102_w64_l4_b64`, seed 0; a checkpoint every epoch in
+  /nfs/turbo/lsa-regier/scratch/twhit/ckpt/mosaic102g_w64_l4_b64): best val 0.4042 at epoch 11 (EMA 0.4020;
+  not comparable with earlier val losses), stopped after epoch 21. On the test square, against the baseline: r of
+  the posterior mean 0.702/0.774/0.783/0.728 (0.707/0.790/0.803/0.750); per-tile 90% coverage 0.88 (0.90) and
+  spread/skill 0.70-0.82 (0.84-1.00); sigma 8' coverage 0.70/0.75/0.75/0.77 (0.83/0.85/0.84/0.83); 55' block
+  spread/skill 0.17-0.26 (0.36-0.54); the square's mean kappa now below the truth in bins 3-4 (-0.0016,
+  -0.0033; baseline above it). On two training-sky squares it is better than the baseline (r 0.77-0.83 vs
+  0.73-0.81). Edge bands: the east band's margin over the interior is the same in both runs (r +0.02 to +0.05),
+  so no sign that the baseline gained from training next to the square. One seed per run: worse calibration
+  with less (and gapped) training sky, or run-to-run variation, cannot be told apart. Notebook
+  `results/twostage102g_fieldflow_test.ipynb`.
