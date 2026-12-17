@@ -265,6 +265,71 @@ class FieldVelocityNet(nn.Module):
 # -------------------------------------------------------------- loss and sampling
 
 
+def shift_time(u: Tensor, shift: float) -> Tensor:
+    """Time shift t = u / (u + shift (1 - u)) (Stable Diffusion 3's, for t = 0 noise and t = 1
+    data): shift > 1 moves training times toward the noise end (shift 3: median 0.25); 1 is the
+    identity."""
+    return u / (u + shift * (1 - u))
+
+
+def velocity_error(
+    net: FieldVelocityNet,
+    cond: Tensor,
+    z1: Tensor,
+    score_mask: Tensor,
+    generator: torch.Generator | None = None,
+    t: Tensor | None = None,
+    z0: Tensor | None = None,
+    t_shift: float = 1.0,
+) -> tuple[Tensor, Tensor]:
+    """Velocity error pred - (z1 - z0) (B, N_BINS, H, W) and the scored-tile mask (B, 1, H, W).
+
+    ``t`` is drawn uniformly (then ``shift_time`` by ``t_shift``) unless given; ``z0`` is
+    standard normal unless given; z_t is zero on invalid tiles."""
+    b = z1.shape[0]
+    if t is None:
+        t = torch.rand(b, device=z1.device, generator=generator)
+        if t_shift != 1.0:
+            t = shift_time(t, t_shift)
+    if z0 is None:
+        z0 = torch.randn(z1.shape, device=z1.device, generator=generator)
+    valid = cond[:, N_SUMMARY : N_SUMMARY + 1]
+    zt = ((1 - t.view(b, 1, 1, 1)) * z0 + t.view(b, 1, 1, 1) * z1) * valid
+    pred = net(zt, cond, t)
+    m = score_mask[:, None].to(pred.dtype)
+    return pred - (z1 - z0), m
+
+
+def tile_loss(err: Tensor, m: Tensor) -> Tensor:
+    """Squared velocity error averaged over scored tiles and bins (the usual loss)."""
+    return ((err**2) * m).sum() / (m.sum() * N_BINS).clamp_min(1.0)
+
+
+def block_sums(err: Tensor, m: Tensor, scales) -> list[tuple[Tensor, Tensor]]:
+    """Per scale s, the (numerator, denominator) of s^2 x the mean squared s x s block mean of
+    the velocity error: a block's mean is over its scored tiles, and each block is weighted by its
+    fraction of scored tiles w, so numerator = s^2 sum_blocks,bins w mean^2 and denominator =
+    N_BINS sum_blocks w. Averaging over a block shrinks white error by 1/s^2, so the s^2 factor
+    gives each scale about the weight of the per-tile term; s = 1 is ``tile_loss``'s sums."""
+    h, w = err.shape[-2:]
+    out = []
+    for s in scales:
+        s = int(s)
+        if s < 1 or h % s or w % s:
+            raise ValueError(f"block size {s} does not divide the {h} x {w} window")
+        cnt = F.avg_pool2d(m, s) * (s * s)  # scored tiles per block
+        mean = F.avg_pool2d(err * m, s) * (s * s) / cnt.clamp_min(1.0)
+        frac = cnt / (s * s)
+        out.append(((s * s) * (frac * mean**2).sum(), frac.sum() * N_BINS))
+    return out
+
+
+def multiscale_loss(err: Tensor, m: Tensor, scales) -> Tensor:
+    """Mean over ``scales`` of the block terms (``block_sums``)."""
+    terms = [num / den.clamp_min(1e-12) for num, den in block_sums(err, m, scales)]
+    return torch.stack(terms).mean()
+
+
 def flow_matching_loss(
     net: FieldVelocityNet,
     cond: Tensor,
@@ -273,18 +338,14 @@ def flow_matching_loss(
     generator: torch.Generator | None = None,
     t: Tensor | None = None,
     z0: Tensor | None = None,
+    scales=(),
+    t_shift: float = 1.0,
 ) -> Tensor:
-    """Velocity MSE averaged over scored tiles and bins; z_t is zero on invalid tiles."""
-    b = z1.shape[0]
-    if t is None:
-        t = torch.rand(b, device=z1.device, generator=generator)
-    if z0 is None:
-        z0 = torch.randn(z1.shape, device=z1.device, generator=generator)
-    valid = cond[:, N_SUMMARY : N_SUMMARY + 1]
-    zt = ((1 - t.view(b, 1, 1, 1)) * z0 + t.view(b, 1, 1, 1) * z1) * valid
-    pred = net(zt, cond, t)
-    m = score_mask[:, None].to(pred.dtype)
-    return (((pred - (z1 - z0)) ** 2) * m).sum() / (m.sum() * N_BINS).clamp_min(1.0)
+    """Velocity MSE averaged over scored tiles and bins (``scales`` empty, the default), or the
+    multiscale loss over block sizes ``scales`` (``multiscale_loss``); training times are shifted
+    toward the noise end by ``t_shift`` (``shift_time``; 1, the default, is uniform)."""
+    err, m = velocity_error(net, cond, z1, score_mask, generator, t, z0, t_shift)
+    return multiscale_loss(err, m, scales) if len(scales) else tile_loss(err, m)
 
 
 ODE_METHODS = ("euler", "midpoint", "rk4")

@@ -16,6 +16,18 @@ Two settings choose between the mosaic run's training and the pilot's
 * ``eval_weights``: ``raw`` (the trained weights) or ``ema`` (the pilot). These weights give
   ``val/loss``, which selects the checkpoint, and are the ones ``sample`` uses.
 
+Two settings change the training loss (defaults: the usual loss):
+
+* ``loss_scales``: block sizes of the multiscale loss (``field_flow.multiscale_loss``), e.g.
+  ``[1, 4, 16, 64]``; empty is the usual per-tile velocity loss;
+* ``t_shift``: training times are drawn uniformly and shifted toward the noise end by
+  ``field_flow.shift_time`` (1 is uniform).
+
+Validation is the same for every setting: fixed windows, times and noise. Besides ``val/loss``, it
+logs ``val/loss_ms`` (``_raw``, ``_ema``): the multiscale loss over ``val_scales`` (default
+[1, 4, 16, 64]) pooled over all validation windows, for checkpoint selection on large-scale error
+(``ModelCheckpoint(monitor="val/loss_ms")``; ``EarlyStoppingAll`` waits for every monitored loss).
+
 Gradient clipping is the trainer's ``gradient_clip_val`` (the pilot: 1.0; the mosaic run: off);
 the gradient norm before clipping is logged as ``grad_norm``.
 
@@ -29,14 +41,17 @@ import copy
 import math
 
 import torch
-from lightning import LightningModule
+from lightning import Callback, LightningModule
 
 from images_to_maps.dc2.two_stage.field_flow import (
     N_BINS,
     FieldVelocityNet,
     Standardizer,
+    block_sums,
     flow_matching_loss,
     sample_field,
+    tile_loss,
+    velocity_error,
 )
 
 
@@ -56,12 +71,23 @@ class FieldFlowModule(LightningModule):
         ema_decay: float = 0.999,
         lr_schedule: str = "warmup_cosine_step",
         eval_weights: str = "ema",
+        loss_scales: list[int] | tuple[int, ...] = (),
+        t_shift: float = 1.0,
+        val_scales: list[int] | tuple[int, ...] = (1, 4, 16, 64),
     ):
         super().__init__()
         if lr_schedule not in ("warmup_cosine_step", "cosine_epoch"):
             raise ValueError(f"unknown lr_schedule {lr_schedule}")
         if eval_weights not in ("ema", "raw"):
             raise ValueError(f"unknown eval_weights {eval_weights}")
+        # plain types in the saved hyperparameters (save_hyperparameters reads these locals)
+        loss_scales = [int(x) for x in loss_scales]
+        val_scales = [int(x) for x in val_scales]
+        t_shift = float(t_shift)
+        if t_shift <= 0:
+            raise ValueError(f"t_shift must be positive, got {t_shift}")
+        if not len(val_scales):
+            raise ValueError("val_scales is empty")
         self.save_hyperparameters()
         self.net = FieldVelocityNet(
             levels, base_c, blocks_per_level, dropout=dropout, max_mult=max_mult
@@ -72,6 +98,7 @@ class FieldFlowModule(LightningModule):
         self.standardizer: Standardizer | None = None
         self._val_num = {"raw": 0.0, "ema": 0.0}
         self._val_den = 0.0
+        self._val_ms = {}
 
     @property
     def eval_net(self) -> FieldVelocityNet:
@@ -103,7 +130,15 @@ class FieldFlowModule(LightningModule):
 
     def training_step(self, batch, batch_idx):
         cond, z1, score = batch
-        loss = flow_matching_loss(self.net, cond, z1, score)
+        h = self.hparams
+        loss = flow_matching_loss(
+            self.net,
+            cond,
+            z1,
+            score,
+            scales=tuple(h.get("loss_scales", ())),
+            t_shift=float(h.get("t_shift", 1.0)),
+        )
         self.log(
             "train/loss",
             loss,
@@ -161,13 +196,21 @@ class FieldFlowModule(LightningModule):
     def on_validation_epoch_start(self) -> None:
         self._val_num = {"raw": 0.0, "ema": 0.0}
         self._val_den = 0.0
+        scales = tuple(self.hparams.get("val_scales", (1, 4, 16, 64)))
+        self._val_ms = {k: [[0.0, 0.0] for _ in scales] for k in ("raw", "ema")}
 
     def validation_step(self, batch, batch_idx):
         cond, z1, score, t, z0 = batch
         m = score.sum().item()
+        scales = tuple(self.hparams.get("val_scales", (1, 4, 16, 64)))
         for name, net in (("raw", self.net), ("ema", self.ema)):
-            loss = flow_matching_loss(net, cond, z1, score, t=t, z0=z0)
-            self._val_num[name] += loss.item() * m
+            err, mask = velocity_error(net, cond, z1, score, t=t, z0=z0)
+            self._val_num[name] += tile_loss(err, mask).item() * m
+            for acc, (num, den) in zip(
+                self._val_ms[name], block_sums(err, mask, scales)
+            ):
+                acc[0] += num.item()
+                acc[1] += den.item()
         self._val_den += m
 
     def on_validation_epoch_end(self) -> None:
@@ -177,6 +220,19 @@ class FieldFlowModule(LightningModule):
         self.log(
             "val/loss", self._val_num[self.hparams.eval_weights] / den, prog_bar=True
         )
+        # multiscale loss pooled over all validation windows: per scale, sum of numerators over
+        # sum of denominators, then the mean over scales
+        ms = {
+            k: sum(n / max(d, 1e-12) for n, d in v) / len(v)
+            for k, v in self._val_ms.items()
+        }
+        self.log("val/loss_ms_raw", ms["raw"])
+        self.log("val/loss_ms_ema", ms["ema"])
+        self.log("val/loss_ms", ms[self.hparams.eval_weights])
+        # each block size's term (eval weights), whose mean is val/loss_ms
+        scales = tuple(self.hparams.get("val_scales", (1, 4, 16, 64)))
+        for s, (n, d) in zip(scales, self._val_ms[self.hparams.eval_weights]):
+            self.log(f"val/loss_ms_s{s}", n / max(d, 1e-12))
 
     # ----------------------------------------------------------------------------- sampling
 
@@ -204,3 +260,53 @@ class FieldFlowModule(LightningModule):
             self.standardizer.kappa_rms, dtype=z.dtype, device=z.device
         )
         return z * rms.view(1, N_BINS, 1, 1)
+
+
+class EarlyStoppingAll(Callback):
+    """Stop when none of ``monitors`` has improved for ``patience`` validation epochs.
+
+    Lightning's ``EarlyStopping`` follows one metric; with two checkpoint-selection losses (e.g.
+    ``val/loss`` and ``val/loss_ms``), stopping on one could end the run before the other reaches
+    its best. An improvement is a strictly lower (``mode="min"``) or higher value than the best so
+    far, as in ``EarlyStopping`` with ``min_delta=0``; the sanity check is ignored."""
+
+    def __init__(self, monitors, patience: int = 10, mode: str = "min"):
+        super().__init__()
+        if mode not in ("min", "max"):
+            raise ValueError(f"unknown mode {mode}")
+        if not len(monitors):
+            raise ValueError("no monitors")
+        self.monitors, self.patience, self.mode = list(monitors), int(patience), mode
+        self.best: dict[str, float] = {}
+        self.wait_count = 0
+        self.stopped_epoch = -1
+
+    def _better(self, x: float, best: float | None) -> bool:
+        return best is None or (x < best if self.mode == "min" else x > best)
+
+    def on_validation_end(self, trainer, pl_module) -> None:
+        if trainer.sanity_checking:
+            return
+        improved = False
+        for k in self.monitors:
+            if k not in trainer.callback_metrics:
+                raise KeyError(f"EarlyStoppingAll: {k} was not logged")
+            x = float(trainer.callback_metrics[k])
+            if self._better(x, self.best.get(k)):
+                self.best[k], improved = x, True
+        self.wait_count = 0 if improved else self.wait_count + 1
+        if self.wait_count >= self.patience:
+            trainer.should_stop = True
+            self.stopped_epoch = trainer.current_epoch
+
+    def state_dict(self) -> dict:
+        return {
+            "best": dict(self.best),
+            "wait_count": self.wait_count,
+            "stopped_epoch": self.stopped_epoch,
+        }
+
+    def load_state_dict(self, state_dict: dict) -> None:
+        self.best = dict(state_dict["best"])
+        self.wait_count = state_dict["wait_count"]
+        self.stopped_epoch = state_dict["stopped_epoch"]

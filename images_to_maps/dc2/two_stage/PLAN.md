@@ -467,3 +467,21 @@ scripts that use it are updated in place, using nbformat for notebooks:
   0.58/0.66/0.68/0.80, B 0.66/0.72/0.75/0.82; bin-1 sample/true power at l < 1200 baseline 0.64-0.85, A 0.65-0.83 (and
   0.80-0.87 at l > 1600), B 0.57-0.68. Neither change helps; the baseline settings stay. Notebook
   `results/twostage102g_settings_test.ipynb`.
+- Large-scale training options (2026-12-17, user-approved plan). Stage 2's large-scale errors follow stage 1's
+  (scratch/pool/shrinkage.py: 64-tile block errors of the posterior mean correlate 0.83-0.93 with stage 1's after removing
+  shrinkage) and its samples are too narrow there (55' spread/skill 0.1-0.3). Two new training options, defaults
+  reproducing the earlier loss bit for bit (test_scale_losses.py): `module.loss_scales` (multiscale loss: mean over block
+  sizes s of s^2 x the mean squared s x s block mean of the velocity error, blocks weighted by their scored fraction) and
+  `module.t_shift` (training times t = u / (u + shift (1 - u)), SD3's shift toward the noise end). Validation is unchanged
+  and also logs `val/loss_ms` (the multiscale loss over [1, 4, 16, 64] at the fixed validation times and noise, pooled over
+  windows; per-scale terms `val/loss_ms_s<s>`); `EarlyStoppingAll` stops when neither monitored loss has improved for 10
+  epochs. Rescoring the baseline's 22 per-epoch checkpoints reproduces the logged val/loss exactly; its terms at s =
+  1/4/16/64 are about 0.40/1.75/4.8/13-29 (white error would give ~0.40 each), so the velocity errors are strongly
+  correlated at large scales, and the s = 64 term varies a lot between epochs (val/loss_ms 4.9-9.4).
+  Arms (one seed; otherwise the baseline `mosaic102g_w64_l4_b64`): (a) `mosaic102g_w64_l4_b64_ms`, loss_scales [1, 4, 16,
+  64], checkpoint by lowest val/loss_ms; (b) `mosaic102g_w64_l4_b64_tshift3`, t_shift 3, checkpoint by lowest val/loss;
+  (c) the same run as (b), checkpoint by lowest val/loss_ms; (d) the baseline run, checkpoint by lowest val/loss_ms (epoch
+  9; val/loss picks 11). Judged on the validation region first (val-only samples; 55' block spread/skill, sigma 4'/8'
+  coverage, bins 1-2 power at l < 1200; guards: per-tile coverage and r of the mean within 0.01 of the baseline), then the
+  test square once. Caveat: selecting on val/loss_ms favours the arms selected that way on the validation region's
+  large-scale scores; the test square is the unbiased comparison.

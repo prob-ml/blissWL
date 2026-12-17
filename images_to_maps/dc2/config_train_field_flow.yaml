@@ -65,6 +65,14 @@ module:
     eta_min: 1e-6
     ema_decay: 0.999
     eval_weights: raw  # val/loss (checkpoint selection) and sampling use the trained weights
+    # training loss (added 2026-12-17; the defaults are the usual loss): block sizes of the multiscale
+    # loss (field_flow.multiscale_loss, e.g. [1, 4, 16, 64]; [] is the per-tile velocity loss), and the
+    # shift of training times toward the noise end (field_flow.shift_time; 1 is uniform)
+    loss_scales: []
+    t_shift: 1.0
+    # block sizes of val/loss_ms, the multiscale loss on the validation windows (logged every epoch;
+    # selects a checkpoint only if a ModelCheckpoint monitors it)
+    val_scales: [1, 4, 16, 64]
 
 train:
     trainer:
