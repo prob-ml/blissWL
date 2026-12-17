@@ -268,3 +268,146 @@ def plot_column_maps(
         fig, outpath, dpi=dpi, transparent=True, bbox_inches="tight", pad_inches=0
     )
     return fig
+
+
+def plot_maps_with_sd(
+    true,
+    mean,
+    samples,
+    sd,
+    wcs,
+    bin_labels,
+    symbol,
+    outpath,
+    *,
+    sd_scale_maps=None,
+    ticks=None,
+    spacing_deg=(1.0, 1.0),
+    header="Posterior samples",
+    panel=1.56,
+    gap=(0.12, 0.16),
+    dpi=400,
+):
+    """Actual map, posterior mean, three posterior samples and the posterior SD per redshift bin.
+
+    The layout of ``plot_maps_with_samples`` with a "Posterior SD" column on the right, in inches:
+    square panels of side ``panel``, ``gap`` (horizontal, vertical) between them, and the sky
+    coordinates on the bottom-left panel, so the rows sit close together. The signed maps share
+    a colour bar per row as in ``plot_maps_with_samples``; the SD column has its own sequential
+    (Purples) bar spanning the [0.001, 0.999] quantiles of ``sd_scale_maps`` (default: ``sd``) for
+    that bin, the scale of ``plot_column_maps``' SD figure. ``ticks`` = (RA values, Dec values)
+    in degrees fixes the tick positions; otherwise ``spacing_deg`` sets them.
+    """
+    n_bins = true.shape[-1]
+    sd_scale_maps = [sd] if sd_scale_maps is None else sd_scale_maps
+    fontsize, axislabelsize, ticklabelsize = 12, 10, 8
+    gh, gv = gap
+    # inches: row labels and DEC axis; titles; RA axis
+    left, top, bottom = 1.9, 0.55, 0.55
+    cbar_w, cbar_pad, cbar_labels = 0.09, 0.08, 0.55
+    x_maps = [left + j * (panel + gh) for j in range(5)]
+    x_cb1 = x_maps[-1] + panel + cbar_pad
+    x_sd = x_cb1 + cbar_w + cbar_labels
+    x_cb2 = x_sd + panel + cbar_pad
+    width = x_cb2 + cbar_w + cbar_labels
+    height = top + n_bins * panel + (n_bins - 1) * gv + bottom
+    fig = plt.figure(figsize=(width, height))
+
+    def axes_at(x, row, w=panel, projection=wcs):
+        y = height - top - (row + 1) * panel - row * gv
+        rect = [x / width, y / height, w / width, panel / height]
+        return (
+            fig.add_axes(rect, projection=projection)
+            if projection is not None
+            else fig.add_axes(rect)
+        )
+
+    def style(a, labels):
+        if ticks is None:
+            style_sky_axes(a, labels, spacing_deg, ticklabelsize, axislabelsize)
+            return
+        ra, dec = a.coords
+        for coord, values, pos in ((ra, ticks[0], "b"), (dec, ticks[1], "l")):
+            coord.set_ticks(values=list(values) * u.deg)
+            coord.set_ticks_position(pos)
+            coord.set_ticklabel_position(pos)
+            coord.set_axislabel_position(pos)
+            coord.set_major_formatter("d")
+            coord.set_ticklabel(size=ticklabelsize)
+            coord.set_ticklabel_visible(labels)
+            coord.set_ticks_visible(labels)
+        ra.set_axislabel("RA" if labels else " ", size=axislabelsize, minpad=0.4)
+        dec.set_axislabel("DEC" if labels else " ", size=axislabelsize, minpad=0.9)
+        a.coords.grid(color="black", alpha=0.3, linewidth=0.4, linestyle=":")
+
+    def colorbar(handle, x, row, lo, hi, zero_tick):
+        cb = fig.colorbar(handle, cax=axes_at(x, row, w=cbar_w, projection=None))
+        tk = [lo, 0, hi] if zero_tick else [lo, hi]
+        cb.set_ticks(tk)
+        cb.ax.set_yticklabels([f"{v:.3f}" if v != 0 else "0" for v in tk])
+        cb.ax.tick_params(labelsize=ticklabelsize)
+
+    sd_cmap = plt.get_cmap("Purples").copy()
+    sd_cmap.set_bad("white")
+    ax = np.empty((n_bins, 6), dtype=object)
+    for b in range(n_bins):
+        lo, hi = np.nanquantile(true[..., b], COLORBAR_QUANTILES)
+        cmap = same_slope_cmap(lo, hi)
+        for j, m in enumerate([true, mean, *samples[:3]]):
+            ax[b, j] = axes_at(x_maps[j], b)
+            h = ax[b, j].imshow(
+                m[..., b],
+                origin="lower",
+                interpolation="none",
+                vmin=lo,
+                vmax=hi,
+                cmap=cmap,
+            )
+            style(ax[b, j], labels=(b == n_bins - 1 and j == 0))
+        colorbar(h, x_cb1, b, lo, hi, True)
+        slo, shi = np.nanquantile(
+            np.stack([m[..., b] for m in sd_scale_maps]), (0.001, 0.999)
+        )
+        ax[b, 5] = axes_at(x_sd, b)
+        h = ax[b, 5].imshow(
+            sd[..., b],
+            origin="lower",
+            interpolation="none",
+            vmin=slo,
+            vmax=shi,
+            cmap=sd_cmap,
+        )
+        style(ax[b, 5], labels=False)
+        colorbar(h, x_cb2, b, slo, shi, False)
+    ax[0, 0].set_title(rf"Actual ${symbol}$", fontsize=fontsize, pad=10)
+    ax[0, 1].set_title("Posterior mean", fontsize=fontsize, pad=10)
+    ax[0, 5].set_title("Posterior SD", fontsize=fontsize, pad=10)
+    _row_labels(
+        ax, bin_labels, fontsize, (0.62 - left) / panel
+    )  # labels centred 0.62 in from the left edge
+    pl, pr = ax[0, 2].get_position(), ax[0, 4].get_position()
+    fig.canvas.draw()
+    # the header is level with the column titles
+    title = fig.transFigure.inverted().transform(ax[0, 1].title.get_window_extent())
+    xc, yh = (pl.x0 + pr.x1) / 2, title[:, 1].mean()
+    text = fig.text(xc, yh, header, ha="center", va="center", fontsize=fontsize)
+    fig.canvas.draw()
+    half = (
+        text.get_window_extent().transformed(fig.transFigure.inverted()).width / 2
+        + 0.008
+    )
+    for xa, xb in ((pl.x0, xc - half), (xc + half, pr.x1)):
+        if xb > xa:
+            fig.add_artist(
+                Line2D(
+                    [xa, xb],
+                    [yh, yh],
+                    transform=fig.transFigure,
+                    color="black",
+                    linewidth=0.8,
+                )
+            )
+    save_figure(
+        fig, outpath, dpi=dpi, transparent=True, bbox_inches="tight", pad_inches=0
+    )
+    return fig

@@ -121,30 +121,35 @@ def stats(path, sigmas):
 
 
 def scale_title(sg) -> str:
-    return "Unsmoothed" if sg is None else f"$\\sigma$ = {sg:g}$'$"
+    return "Unsmoothed" if sg is None else f"Gaussian-smoothed\n$\\sigma$ = {sg:g}$'$"
+
+
+# redshift labels, in axes fractions of the first column (left of the y-axis label)
+LABEL_X = -1.0
 
 
 def row_labels(ax):
+    """Redshift-bin labels to the left of the first column, as in the map figures."""
     for b, lab in enumerate(BIN_LABELS):
-        ax[b, -1].text(
-            1.08,
+        ax[b, 0].text(
+            LABEL_X,
             0.5,
             lab,
-            transform=ax[b, -1].transAxes,
-            rotation=270,
-            ha="left",
+            transform=ax[b, 0].transAxes,
+            ha="center",
             va="center",
             fontsize=AXIS,
+            clip_on=False,
         )
-    ax[0, -1].annotate(
+    ax[0, 0].annotate(
         "Redshift",
-        xy=(1.02, 1),
+        xy=(LABEL_X, 1),
         xycoords="axes fraction",
-        xytext=(0, 4),
+        xytext=(0, 10),
         textcoords="offset points",
         fontsize=AXIS,
-        ha="left",
-        va="bottom",
+        ha="center",
+        va="baseline",
     )
 
 
@@ -167,6 +172,11 @@ def plot_intervals(st, sigmas, path, dpi):
             v.min() - pad,
             v.max() + pad,
         )  # one range per column, equal on both axes
+        ticks = [
+            v
+            for v in plt.MaxNLocator(3, steps=[1, 2, 2.5, 5, 10]).tick_values(*lims)
+            if lims[0] <= v <= lims[1]
+        ]
         for b in range(4):
             a, d = ax[b, j], st[sg, b]
             t, lo, hi = d["t"][idx], d["lo"][idx], d["hi"][idx]
@@ -176,32 +186,29 @@ def plot_intervals(st, sigmas, path, dpi):
                 t, lo, hi, linewidths=1 if m > 200 else 1.6, alpha=0.5, colors=COLOR[c]
             )
             a.set_xlim(*lims), a.set_ylim(*lims), a.set_aspect("equal")
-            a.xaxis.set_major_locator(plt.MaxNLocator(2))
-            a.yaxis.set_major_locator(plt.MaxNLocator(3))
+            a.set_xticks(ticks), a.set_yticks(ticks)  # the same ticks on both axes
             a.tick_params(labelsize=TICK), a.spines[["top", "right"]].set_visible(False)
-            frac = ((d["lo"] <= d["t"]) & (d["t"] <= d["hi"])).mean()
-            a.text(
-                0.97,
-                0.04,
-                f"{frac:.2f}",
-                transform=a.transAxes,
-                ha="right",
-                va="bottom",
-                fontsize=TICK,
-            )
         ax[0, j].set_title(scale_title(sg), fontsize=AXIS)
     for k, lab in ((1, "covers"), (0, "does not cover")):
         ax[0, 0].vlines([], [], [], color=COLOR[k], linewidth=4, label=lab)
-    ax[0, 0].legend(
-        loc="upper left", prop={"size": TICK}, frameon=False, handlelength=1
-    )
-    ax[3, len(sigmas) // 2].set_xlabel(
-        r"Actual $\kappa$ (Gaussian-smoothed)", fontsize=AXIS
-    )
+    ax[3, len(sigmas) // 2].set_xlabel(r"Actual $\kappa$", fontsize=AXIS)
     ax[1, 0].set_ylabel("90% credible interval", fontsize=AXIS)
     ax[1, 0].yaxis.set_label_coords(-0.42, -0.1)
     row_labels(ax)
     fig.subplots_adjust(wspace=0.45, hspace=0.35)
+    # below the x-axis label, clear of every panel's diagonal
+    h, lab = ax[0, 0].get_legend_handles_labels()
+    xl = ax[3, len(sigmas) // 2]
+    fig.legend(
+        h,
+        lab,
+        loc="upper center",
+        bbox_to_anchor=(0.5, xl.get_position().y0 - 0.055),
+        ncol=2,
+        frameon=False,
+        prop={"size": AXIS},
+        handlelength=1.5,
+    )
     fig.savefig(path, dpi=dpi, bbox_inches="tight", pad_inches=0.02)
     plt.close(fig)
 
@@ -224,9 +231,7 @@ def plot_coverage(nominal, st, sigmas, path, dpi):
             a.set_xticks([0.05, 0.5, 0.95], [0.05, 0.5, 0.95])
             a.set_yticks([0.05, 0.5, 0.95], [0.05, 0.5, 0.95])
             a.tick_params(labelsize=TICK), a.spines[["top", "right"]].set_visible(False)
-        ax[0, j].set_title(
-            f"{scale_title(sg)}\n{st[sg, 0]['m']:,} tiles", fontsize=AXIS
-        )
+        ax[0, j].set_title(scale_title(sg), fontsize=AXIS)
     ax[3, len(sigmas) // 2].set_xlabel("Nominal coverage", fontsize=AXIS)
     ax[1, 0].set_ylabel("Empirical coverage", fontsize=AXIS)
     ax[1, 0].yaxis.set_label_coords(-0.35, -0.1)
@@ -259,7 +264,7 @@ def main(argv=None):
         )
         for sg in sigmas:
             print(
-                f"  {scale_title(sg):22s}: "
+                f"  {scale_title(sg).replace(chr(10), ' '):38s}: "
                 + " ".join(f"{st[sg, b]['cov'][i90]:.3f}" for b in range(4))
             )
         stem = f"{a.prefix}_{tag}"
