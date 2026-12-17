@@ -526,3 +526,103 @@ def test_extension_errors(tmp_path):
     for bad in ({"gap_tiles": -1}, {"tracts": [3642]}, {"tracts": [1]}, {"tracts": []}):
         with pytest.raises(ValueError):
             load(**bad)
+
+
+SPLITS_102G = SPLITS_57.parent / "dc2_102g.yaml"
+
+
+@pytest.fixture(scope="module")
+def layout_102g():
+    s = load_splits(SPLITS_102G)
+    w = load_tract_wcs(s.tracts, cache=SPLITS_57.parent / "tract_wcs_dc2_102g.json")
+    g = MosaicGrid.covering(w)
+    own = s.ownership(g, w)
+    return s, w, g, own, s.region_map(own.owner, g, w)
+
+
+def test_layout_102g_keeps_owners_and_test(layout_102, layout_102g):
+    s0, w0, g0, own0, reg0 = layout_102
+    s, w, g, own, reg = layout_102g
+    assert (s.tracts, s.stage1, s.unused, s.regions, s.buffer_tiles) == (
+        s0.tracts,
+        s0.stage1,
+        s0.unused,
+        s0.regions,
+        s0.buffer_tiles,
+    )
+    assert s.extension_tracts == s0.extension_tracts and s.gap_tiles == 64
+    for t in s.tracts:
+        assert w[t].to_header_string() == w0[t].to_header_string()
+    assert (g.x_min, g.y_min, g.shape) == (g0.x_min, g0.y_min, g0.shape)
+    assert (own.owner == own0.owner).all()
+    T, V, TR = REGION_CODES["test"], REGION_CODES["val"], REGION_CODES["train"]
+    assert ((reg == T) == (reg0 == T)).all()  # the same test tiles
+    assert (reg[reg0 == V] == V).all()  # every dc2_102 val tile stays val
+    # the new val tiles: extension tiles of 4435-4439 in the val strip's x range, off the stage-1 sky
+    x = np.arange(g.width)[None, :] + g.x_min
+    expect = (
+        np.isin(own.owner, [4435, 4436, 4437, 4438, 4439])
+        & (x >= -437)
+        & (x < -37)
+        & ~s.stage1_footprint(g, w, extra_tiles=1)
+    )
+    assert ((reg == V) & (reg0 != V) == expect).all() and expect.sum() > 40_000
+    # train only shrinks (so the dc2_102 checks on train sky still hold), and only these moves occur
+    assert not ((reg == TR) & (reg0 != TR)).any()
+    ch = reg0 != reg
+    moves = {
+        tuple(int(v) for v in p) for p in np.unique(np.c_[reg0[ch], reg[ch]], axis=0)
+    }
+    assert moves == {(-1, V), (TR, -1), (TR, V)}
+
+
+def test_layout_102g_gap(layout_102, layout_102g):
+    reg0 = layout_102[4]
+    s, w, g, own, reg = layout_102g
+    held = np.isin(reg, (REGION_CODES["val"], REGION_CODES["test"]))
+    d = ndimage.distance_transform_cdt(~held, metric="chessboard")
+    train = reg == REGION_CODES["train"]
+    assert d[train].min() == 65
+    # the gap removes exactly the dc2_102 train tiles within 64 tiles of val or test
+    lost = (reg0 == REGION_CODES["train"]) & ~train
+    assert (d[lost] <= 64).all()
+    assert (train == ((reg0 == REGION_CODES["train"]) & (d > 64))).all()
+    # base (dc2_57) train sky lost to the gap lies east of val and test, within 64 columns
+    base_lost = lost & ~np.isin(own.owner, s.extension_tracts)
+    xs = np.nonzero(base_lost)[1] + g.x_min
+    assert base_lost.any() and xs.min() == -37 and xs.max() == -37 + 63
+
+
+def test_layout_102g_errors(tmp_path, layout_102g):
+    def load(top=None, **ext):
+        d = yaml.safe_load(SPLITS_102G.read_text())
+        d["extension"].update(ext)
+        d.update(top or {})
+        p = tmp_path / "s.yaml"
+        p.write_text(yaml.safe_dump(d))
+        return load_splits(p)
+
+    bad = [
+        {"val": {"tracts": [3642], "x": [-437, -37]}},  # not an extension tract
+        {"val": {"tracts": [4435]}},  # no x range
+        {"val": {"tracts": [], "x": [-437, -37]}},
+        {"val": {"tracts": [4435, 4435], "x": [-437, -37]}},
+        {"val": {"tracts": [4435], "x": [-37, -437]}},  # empty range
+        {"other": 1},
+    ]
+    for b in bad:
+        with pytest.raises(ValueError):
+            load(**b)
+    for top in ({"gap_tiles": -1}, {"gap_tiles": True}, {"gap_tiles": 1.5}):
+        with pytest.raises(ValueError):
+            load(top=top)
+    # a val range that selects no tiles is an error when the regions are built
+    s, w, g, own, _ = layout_102g
+    s2 = load(val={"tracts": [4435], "x": [5000, 5001]})
+    with pytest.raises(ValueError, match="selects no tiles"):
+        s2.region_map(own.owner, g, w)
+    # gap_tiles 0 or absent leaves the regions as without it
+    assert (
+        load(top={"gap_tiles": 0}).region_map(own.owner, g, w)
+        == load(top={"gap_tiles": None}).region_map(own.owner, g, w)
+    ).all()

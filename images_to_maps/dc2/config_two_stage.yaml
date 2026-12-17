@@ -99,7 +99,8 @@ bad_tiles:
     output: ${paths.output}/mosaic_bad_tiles.npz
 
 sample:
-    # step 6: samples over the val and test regions (sample_mosaic)
+    # step 6: samples over regions of the mosaic (sample_mosaic), each region's summaries only
+    regions: [test]  # since 2026-12-17; samples before then used [val, test] (one box)
     checkpoint: ???
     output: ???
     n_samples: 200

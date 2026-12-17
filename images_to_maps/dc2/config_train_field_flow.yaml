@@ -46,6 +46,9 @@ data:
     val_seed: 1234
     seed: ${train.seed}
     num_workers: 4
+    # regions whose summaries validation windows show (only val tiles are scored): [val] since
+    # 2026-12-17, matching test-only sampling; runs before then used [val, test]
+    val_visible: [val]
 
 module:
     _target_: images_to_maps.dc2.two_stage.module.FieldFlowModule

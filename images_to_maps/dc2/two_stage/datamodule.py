@@ -9,9 +9,10 @@ Which tiles a window may see depends on the phase:
 
 * training: only train-region tiles are valid (summaries shown, truth scored); every other tile
   holds zeros and is marked invalid, as tiles outside a map are;
-* validation and test-time sampling: val and test tiles are valid (their summaries are data);
-  only val tiles are scored; train tiles are invalid, so nothing learned from training truth can
-  be read back through the conditioning.
+* validation: the ``val_visible`` regions' tiles are valid (their summaries are data; default
+  val only, since 2026-12-17; before, val and test); only val tiles are scored; train tiles are
+  invalid, so nothing learned from training truth can be read back through the conditioning;
+* test-time sampling (``sample_mosaic``): the sampled regions' tiles only (default test).
 
 Truth is zeroed on every tile that is not scored, so it cannot enter the flow state either.
 
@@ -235,6 +236,7 @@ class FieldWindowDataModule(LightningDataModule):
         val_seed: int = 1234,
         seed: int = 0,
         num_workers: int = 4,
+        val_visible: tuple[str, ...] = ("val",),
     ):
         super().__init__()
         self.maps = maps if isinstance(maps, list) else list(maps)
@@ -242,6 +244,10 @@ class FieldWindowDataModule(LightningDataModule):
         self.prior_dropout, self.augment = prior_dropout, augment
         self.val_repeats, self.val_seed, self.seed = val_repeats, val_seed, seed
         self.num_workers = num_workers
+        names = [str(k) for k in val_visible]
+        if "val" not in names or not set(names) <= {"val", "test"}:
+            raise ValueError(f"val_visible must be [val] or [val, test], not {names}")
+        self.val_visible = tuple(REGION_CODES[k] for k in names)
         self.standardizer: Standardizer | None = None
 
     def setup(self, stage: str | None = None) -> None:
@@ -260,7 +266,7 @@ class FieldWindowDataModule(LightningDataModule):
             for m in self.maps
         ]
         self.val_arrays = [
-            phase_arrays(m, self.standardizer, (VAL, TEST), (VAL,), pad)
+            phase_arrays(m, self.standardizer, self.val_visible, (VAL,), pad)
             for m in self.maps
         ]
         self.centres = np.concatenate(
@@ -274,11 +280,13 @@ class FieldWindowDataModule(LightningDataModule):
             self.val_arrays, self.window, pad, self.val_repeats, self.val_seed
         )
         LOGGER.info(
-            "maps %d; train tiles %d; val windows %d (%d scored tiles each repeat); kappa RMS %s",
+            "maps %d; train tiles %d; val windows %d (%d scored tiles each repeat; regions "
+            "shown %s); kappa RMS %s",
             len(self.maps),
             len(self.centres),
             self.val_dataset.cond.shape[0],
             int(self.val_dataset.score.sum()),
+            self.val_visible,
             np.round(self.standardizer.kappa_rms, 5),
         )
 

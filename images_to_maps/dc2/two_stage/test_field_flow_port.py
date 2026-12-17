@@ -247,3 +247,82 @@ def test_summary_rotation():
     d2 = mean[0, 4] + np.sqrt(var[0, 4]) * rng.normal(size=n)
     r1, r2 = shear_to_grid(d1, d2, psi[0])
     np.testing.assert_allclose([r1.var(), r2.var()], [v2[0, 0], v2[0, 4]], rtol=0.01)
+
+
+def _three_region_map(seed=4):
+    """Rows 0-15 test, 16-23 val, 24-31 train (a val strip between test and train)."""
+    h, w = 32, 24
+    region = np.full((h, w), TRAIN, np.int8)
+    region[:16] = TEST
+    region[16:24] = VAL
+    rng = np.random.default_rng(seed)
+    return FieldMap(
+        "three",
+        rng.normal(size=(h, w, 24)).astype(np.float32),
+        rng.normal(size=(h, w, 4)).astype(np.float32),
+        region,
+    )
+
+
+def test_val_visible():
+    m = _three_region_map()
+    # default: validation windows show val summaries only
+    d = FieldWindowDataModule([m], window=16, num_workers=0)
+    d.setup("fit")
+    pad = 16
+    inner = (slice(pad, pad + 32), slice(pad, pad + 24))
+    valid = d.val_arrays[0][0][(ff.N_SUMMARY, *inner)].astype(bool)
+    assert (valid == (m.region == VAL)).all()
+    assert not d.val_arrays[0][0][(slice(0, ff.N_SUMMARY), *inner)][
+        :, m.region == TEST
+    ].any()
+    # some validation windows reach into the test rows, which are invalid in every one
+    c = d.val_dataset.cond
+    assert c.shape[0] > 0 and (c[:, ff.N_SUMMARY] == 0).any()
+    # the earlier behaviour: val and test summaries shown, only val scored
+    d2 = FieldWindowDataModule(
+        [m], window=16, num_workers=0, val_visible=["val", "test"]
+    )
+    d2.setup("fit")
+    valid = d2.val_arrays[0][0][(ff.N_SUMMARY, *inner)].astype(bool)
+    assert (valid == np.isin(m.region, (VAL, TEST))).all()
+    assert torch.equal(d.val_dataset.score, d2.val_dataset.score)
+    for bad in (["test"], ["train"], ["val", "train"]):
+        with pytest.raises(ValueError):
+            FieldWindowDataModule([m], window=16, num_workers=0, val_visible=bad)
+
+
+def test_test_only_sampling_ignores_val():
+    from images_to_maps.dc2.two_stage.sample_mosaic import conditioning
+
+    m = _three_region_map()
+    std = ff.Standardizer(np.zeros(24), np.ones(24), np.ones(4))
+    cond, box = conditioning(m, std, ["test"])
+    assert box == (0, 16, 0, 24) and cond[ff.N_SUMMARY].all()
+    # the earlier behaviour: one box over val and test, both shown
+    cond_vt, box_vt = conditioning(m, std, ["val", "test"])
+    assert box_vt == (0, 24, 0, 24) and cond_vt[ff.N_SUMMARY].all()
+    for bad in ([], ["train"], ["test", "test"]):
+        with pytest.raises(ValueError):
+            conditioning(m, std, bad)
+    # changing the val (and train) summaries changes nothing in the test-only samples ...
+    m2 = FieldMap("changed", m.summaries.copy(), m.kappa, m.region.copy())
+    m2.summaries[16:] += 5.0
+    cond2, _ = conditioning(m2, std, ["test"])
+    assert np.array_equal(cond, cond2)
+    torch.manual_seed(0)
+    module = FieldFlowModule(window=16, levels=2, base_c=8, eval_weights="raw").eval()
+    module.standardizer = std
+    for p in (
+        module.net.out.parameters()
+    ):  # the output layer starts at zero: make it respond
+        torch.nn.init.normal_(p, std=0.1)
+
+    def draw(c):
+        gen = torch.Generator().manual_seed(7)
+        return module.sample(torch.from_numpy(c), 2, 2, gen, batch=2)
+
+    assert torch.equal(draw(cond), draw(cond2))
+    # ... while with val shown, the test tiles' samples depend on the val summaries
+    cond2_vt, _ = conditioning(m2, std, ["val", "test"])
+    assert not torch.equal(draw(cond_vt)[..., :16, :], draw(cond2_vt)[..., :16, :])
