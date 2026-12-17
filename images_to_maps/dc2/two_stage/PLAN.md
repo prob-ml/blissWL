@@ -456,3 +456,14 @@ scripts that use it are updated in place, using nbformat for notebooks:
   so no sign that the baseline gained from training next to the square. One seed per run: worse calibration
   with less (and gapped) training sky, or run-to-run variation, cannot be told apart. Notebook
   `results/twostage102g_fieldflow_test.ipynb`.
+- Training settings on dc2_102g (2026-12-17; one seed each, otherwise as `mosaic102g_w64_l4_b64`): A
+  `mosaic102g_w64_l4_b64_pd0.1_e30` (inputs withheld from 10% of windows, cosine over 30 epochs) and B
+  `mosaic102g_w64_l4_b64_e30` (cosine over 30 epochs). Best val loss: baseline 0.4042 @ 11 (EMA 0.4020), A 0.4058 @ 6
+  (0.4043), B 0.4036 @ 10 (0.4022); withholding fewer inputs overfits sooner, and at epoch 10 a 30-epoch schedule is
+  still at 75% of the peak lr. Judged first on the validation region (val-only samples, `scratch/settings/val_score.py`):
+  per-tile coverage 0.87-0.90 for all; sigma 8' coverage baseline 0.81/0.82/0.57/0.57, A 0.73/0.64/0.46/0.66, B
+  0.82/0.79/0.58/0.66 (all runs' mean kappa too low by 0.002-0.006 in bins 3-4 there); A's posterior mean slightly more
+  accurate. Then the test square (test-only samples): sigma 8' coverage baseline 0.70/0.75/0.75/0.77, A
+  0.58/0.66/0.68/0.80, B 0.66/0.72/0.75/0.82; bin-1 sample/true power at l < 1200 baseline 0.64-0.85, A 0.65-0.83 (and
+  0.80-0.87 at l > 1600), B 0.57-0.68. Neither change helps; the baseline settings stay. Notebook
+  `results/twostage102g_settings_test.ipynb`.
