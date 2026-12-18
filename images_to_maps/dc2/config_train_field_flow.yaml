@@ -7,8 +7,10 @@
 # is a fixed number of steps, as the pilot's evaluation interval); validation runs every epoch on
 # the val band; the epoch with the lowest val/loss of the trained weights is kept (as for the
 # stage-1 NPE). The EMA weights are saved in the same checkpoint and scored as val/loss_ema.
-# Settings decided 2026-12-11: no warmup, cosine lr per epoch from 1e-4, no gradient clipping,
-# selection on the trained weights (the pilot: warmup, 2e-4 per step, clipping at 1, EMA).
+# Settings decided 2026-12-11: no warmup, cosine lr per epoch, selection on the trained weights (the pilot:
+# warmup, 2e-4 per step, clipping at 1, EMA). Changed 2026-12-18 after the overnight ablation (PLAN.md): peak lr
+# 1e-4 -> 4e-4, gradient clipping off -> 1.0 (without it lr above 2e-4 diverges in the first ~1k steps), cosine over
+# 60 -> 12 epochs (val/loss 0.3946, mean of 3 seeds, against 0.4030 with the earlier settings).
 ---
 defaults:
     - field_flow_maps: mosaic  # the maps to train on (field_flow_maps/*.yaml)
@@ -39,7 +41,7 @@ data:
     _target_: images_to_maps.dc2.two_stage.datamodule.FieldWindowDataModule
     maps: ${maps}
     window: ${arm.window}
-    batch_size: 32
+    batch_size: 64  # 32 before 2026-12-18 (every mosaic run overrode it to 64; lr 4e-4 is tested at 64 only)
     prior_dropout: 0.3
     augment: true
     val_repeats: 8
@@ -58,7 +60,7 @@ module:
     blocks_per_level: ${arm.blocks_per_level}
     max_mult: ${arm.max_mult}
     dropout: 0.1
-    lr: 1e-4
+    lr: 4e-4  # 1e-4 before 2026-12-18
     weight_decay: 1e-4
     lr_schedule: cosine_epoch  # lr to eta_min over max_epochs, stepped per epoch, no warmup
     warmup_steps: 1000  # only for lr_schedule: warmup_cosine_step
@@ -83,11 +85,11 @@ train:
             name: results/dc2/two_stage/field_flow
             version: ${mosaic_name}_w${arm.window}_l${arm.levels}_b${data.batch_size}
             default_hp_metric: false
-        max_epochs: 60  # 60k steps, as the pilot; also the length of the cosine schedule (T_max)
+        max_epochs: 12  # also the length of the cosine schedule (T_max); 60 (the pilot's 60k steps) before 2026-12-18
         limit_train_batches: 1000  # steps per epoch
         check_val_every_n_epoch: 1
         log_every_n_steps: 50
-        gradient_clip_val: null  # off; the gradient norm is logged as grad_norm
+        gradient_clip_val: 1.0  # off (null) before 2026-12-18; the gradient norm is logged as grad_norm
         accelerator: gpu
         devices: 1
         precision: 32-true

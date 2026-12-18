@@ -24,6 +24,7 @@ module:  # the pilot's training settings
 train:
     trainer:
         gradient_clip_val: 1.0
+        max_epochs: 60  # the pilot's 60k steps (pinned 2026-12-18, when the stage-2 default became 12)
         logger:
             version: portcheck_phase2_large
     callbacks:

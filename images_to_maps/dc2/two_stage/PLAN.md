@@ -545,3 +545,12 @@ scripts that use it are updated in place, using nbformat for notebooks:
     (-2.2e-3/-5.2e-3). The lower loss comes with better calibration at every scale. These settings were selected on this
     region's val/loss; the test square has not been sampled.
   Recommended settings: lr 4e-4, gradient_clip_val 1.0, max_epochs 12 (cosine per epoch to 1e-6), else as the baseline.
+- Adopted 2026-12-18 (user-approved): stage-2 defaults in `config_train_field_flow.yaml` are now lr 4e-4, gradient_clip_val
+  1.0, max_epochs 12 (cosine per epoch), batch 64; the port-check config pins its 60 epochs. The test square was sampled once
+  with `abl_cos12_lr4e-4_clip1_s1` (epoch 11; checkpoint and samples in NFS `scratch/twhit/stage2_102g/`), added to
+  `twostage102g_fieldflow_test.ipynb` as `102g, lr 4e-4` (tag 102gclip; the run used where one run is shown) and copied to
+  the poster. Test square, convergence bins 1-4, against `mosaic102g_w64_l4_b64`: r of the posterior mean 0.715/0.781/
+  0.796/0.746 (0.702/0.774/0.783/0.728); 90% coverage unsmoothed 0.887/0.888/0.889/0.885 (0.879/0.885/0.884/0.880),
+  sigma 4' 0.838/0.865/0.877/0.865 (0.794/0.832/0.824/0.816), sigma 8' 0.782/0.825/0.876/0.850 (0.695/0.754/0.752/0.773);
+  field-mean offset of the posterior mean -3.4e-4/-3.3e-4/-1.1e-4/+8.2e-4 (-4.5e-4/-6.5e-4/-1.6e-3/-3.3e-3); rms posterior
+  SD / rms(mean - actual) 0.85/0.89/0.92/0.94 (0.84/0.90/0.91/0.91): still slightly overconfident, most in bin 1.
