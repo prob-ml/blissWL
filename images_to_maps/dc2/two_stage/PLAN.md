@@ -516,3 +516,32 @@ scripts that use it are updated in place, using nbformat for notebooks:
   or 36 (test) independent 55' blocks are too noisy to select checkpoints on. The baseline's field-mean kappa is low in
   bins 3-4 (validation -2.8e-3/-6.1e-3 vs truth; test -1.6e-3/-3.3e-3, stage 1 -0.9e-3/-1.6e-3); checkpoints without
   this offset ((d), R2) still have 55' spread/skill ~0.3, so the offset is not the whole story. Baseline kept.
+- Overnight ablation on dc2_102g (2026-12-18; user-approved; `scratch/ablation/`: driver.py, wave3b.py, wave4.py,
+  summarize.py; logs/driver.log has every launch and decision; checkpoints on NFS `scratch/twhit/ablation/abl_*`).
+  Goal: lower the usual val/loss (fixed validation windows, times and noise) of `mosaic102g_w64_l4_b64`. 37 runs, one per
+  GPU, each the baseline with listed overrides (early-stopping patience 6). Training is not bit-reproducible on these
+  GPUs (two runs with identical first epochs differed by 1.4e-4 at epoch 0), so seeds were replicated.
+  Best val/loss (EMA weights in brackets):
+  * baseline (60-epoch cosine from 1e-4), seeds 0/1/2: 0.4042/0.4026/0.4021, mean 0.4030, spread 0.0022 (0.3996-0.4020).
+  * 12-epoch cosine at 1e-4: 0.4051/0.4061/0.4066 (worse: decaying early stops learning; the baseline keeps improving at
+    the high lr until epoch ~12, so it was limited by learning speed, not overfitting). 20-epoch cosine: 0.4042/0.4052.
+  * Regularisers (12-epoch, 1e-4): weight decay 0.05 0.4073, inputs withheld from 50% of windows 0.4079, dropout 0
+    0.4112: none helps; dropout 0.1 does.
+  * Peak lr: 2e-4 stable (12-epoch 0.3991/0.3998; 20-epoch 0.3989; 60-epoch with early stopping 0.3977/0.3987, EMA
+    0.3951/0.3951). 3e-4 0.3989 (one seed). 4e-4 without clipping is unstable: seed 0 0.3976, seeds 1-3 diverged in the
+    first 250-1200 steps (training loss to ~2, i.e. zero velocity, never recovering); 6e-4 diverged; most architecture
+    runs at 4e-4 diverged. A 1000-step warmup alone did not prevent it (0.4113).
+  * **Gradient clipping at 1.0 fixes it: 12-epoch cosine at 4e-4 + clip 1.0: 0.3943/0.3944/0.3951 (seeds 1, 2, 0; EMA
+    0.3937/0.3942/0.3948), mean 0.3946, 0.0084 (2.1%) below the baseline mean, ~4x its seed spread.** At 6e-4 + clip:
+    0.3944/0.3959. 60-epoch schedule at 4e-4 + clip: best 0.4091 at epoch 3 (no decay, no improvement).
+  * Architecture (one seed each at 2e-4 unless noted; reference 12-epoch 2e-4 mean 0.3995): 3 blocks per level
+    0.3969/0.3984 (and with 4e-4 + clip 0.3945/0.3945, the same as 2 blocks), 1 block 0.4043, 5 levels 0.4004, base width
+    96 0.4009, channel cap 512 0.4058 (with 4e-4 + clip 0.4060). More capacity does not help; the baseline U-Net stays.
+  * Validation-region samples (200, val-only, `scratch/ablation/logs/val_score.log`, `val_calib.log`) of the two clipped
+    4e-4 runs vs the baseline: r of the posterior mean 0.707/0.789/0.800/0.748 and 0.702/0.792/0.803/0.751 (baseline
+    0.695/0.782/0.791/0.734); per-tile 90% coverage 0.886-0.893 (0.870-0.889); sigma 8' coverage 0.878/0.878/0.777/0.831
+    and 0.835/0.823/0.673/0.828 (0.809/0.817/0.571/0.574); 55' block spread/skill 0.79/0.72/0.29/0.46 and
+    0.56/0.47/0.18/0.44 (0.50/0.45/0.10/0.12); field-mean kappa offset in bins 3-4 -0.9e-3/-1.8e-3 and -1.5e-3/-2.0e-3
+    (-2.2e-3/-5.2e-3). The lower loss comes with better calibration at every scale. These settings were selected on this
+    region's val/loss; the test square has not been sampled.
+  Recommended settings: lr 4e-4, gradient_clip_val 1.0, max_epochs 12 (cosine per epoch to 1e-6), else as the baseline.
