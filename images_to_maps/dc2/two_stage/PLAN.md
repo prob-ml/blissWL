@@ -494,3 +494,25 @@ scripts that use it are updated in place, using nbformat for notebooks:
   validation region first (55' spread/skill, sigma 4'/8' coverage, power at l < 1200; guards as before) together with
   the two training-sky squares (the train-validation gap in 55' spread/skill; for R0 also at epoch 3 and its last
   epoch), then the test square once. Checkpoints and samples on NFS (`ckpt/<run>`, `reg128/`).
+  Changed on 2026-12-17 (user): no training-sky squares and no R0 early/last checkpoints; judged on the validation
+  region and the test square only.
+- Results of both sets (2026-12-17; logs in `scratch/scale_runs/logs`, `scratch/reg128/logs`; notebooks
+  `results/twostage102g_scale_runs.ipynb`, `results/twostage102g_reg128.ipynb`; 200 samples each). Run (a) was stopped
+  by hand in epoch 43 (its val/loss_ms best had been epoch 11 since 18:26); R0-R3 early-stopped, checkpoints at epochs
+  12/16/18/18. Bins 1/2/3/4:
+  Validation region (214 x 400): baseline r .70/.78/.79/.73, sigma 8' coverage .81/.82/.57/.57, 55' spread/skill
+  .50/.45/.10/.12. (a) far too wide (per-tile spread/skill 2.7-3.1, coverage .99, sample power 1.2-1.9x true); (b) r
+  .69/.78/.79/.73, sigma 8' .78/.81/.76/.76, 55' .27/.40/.30/.50; (c) r .70/.79/.79/.73, sigma 8' .82/.78/.62/.63, 55'
+  .47/.38/.12/.14; (d) r .68/.76/.76/.70, sigma 8' .84/.87/.80/.79, 55' .59/.75/.32/.43; R0 r .69/.78/.79/.73, sigma 8'
+  .82/.85/.82/.80, 55' .47/.60/.59/.54; R1-R3 worse than R0 at large scales (sigma 8' .54-.75, 55' .10-.33).
+  Test square (400 x 400): 7' block coverage and 55' spread/skill: baseline .84/.86/.85/.84, .17/.26/.18/.22 (r
+  .70/.77/.78/.73); (a) .94-.97, .28-1.16 (r .65-.74; too wide); (b) .81-.84, .16/.35/.25/.24; (c) .84-.86,
+  .19/.26/.22/.27 (r as baseline); (d) .86-.88, .29/.41/.32/.26 (r .69/.74/.74/.68); R0 .83-.85, .17/.30/.31/.27 (r
+  .67/.76/.77/.71); R1 .79-.82, .14-.25; R2 .79-.83, .08-.37; R3 .80-.85, .09-.28 (r .70/.78/.79/.73).
+  Conclusions: none improves the test square's large scales usefully (55' spread/skill <= 0.41 for every usable
+  checkpoint); (d) gains most (+0.04-0.15) at a cost of 0.01-0.05 in r; regularisation and a smaller network make large
+  scales worse, so memorisation of the training sky is not supported as the cause (or not fixable this way);
+  validation-region gains (R0, d) largely did not transfer to the test square, so large-scale scores on 18 (validation)
+  or 36 (test) independent 55' blocks are too noisy to select checkpoints on. The baseline's field-mean kappa is low in
+  bins 3-4 (validation -2.8e-3/-6.1e-3 vs truth; test -1.6e-3/-3.3e-3, stage 1 -0.9e-3/-1.6e-3); checkpoints without
+  this offset ((d), R2) still have 55' spread/skill ~0.3, so the offset is not the whole story. Baseline kept.
