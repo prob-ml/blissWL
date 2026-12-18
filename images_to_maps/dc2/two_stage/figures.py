@@ -12,6 +12,7 @@ import astropy.units as u
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.colors import LinearSegmentedColormap
+from matplotlib.legend_handler import HandlerBase
 from matplotlib.lines import Line2D
 
 from images_to_maps.dc2.utils import save_figure
@@ -407,6 +408,211 @@ def plot_maps_with_sd(
                     linewidth=0.8,
                 )
             )
+    save_figure(
+        fig, outpath, dpi=dpi, transparent=True, bbox_inches="tight", pad_inches=0
+    )
+    return fig
+
+
+class _StackedLines:  # legend handle: one short line per colour, stacked vertically
+    def __init__(self, colors):
+        self.colors = colors
+
+
+class _HandlerStacked(HandlerBase):
+    def create_artists(
+        self, legend, orig_handle, xdescent, ydescent, width, height, fontsize, trans
+    ):
+        n = len(orig_handle.colors)
+        ys = [
+            height * (0.5 + 0.95 * (0.5 - k / (n - 1))) - ydescent for k in range(n)
+        ]  # top to bottom
+        return [
+            Line2D(
+                [-xdescent, width - xdescent],
+                [y, y],
+                color=c,
+                linewidth=2.5,
+                transform=trans,
+            )
+            for y, c in zip(ys, orig_handle.colors)
+        ]
+
+
+def plot_spectra_and_correlations(
+    ell,
+    ell_xlim,
+    c_true,
+    c_samples,
+    theta,
+    theta_xlim,
+    xi_true,
+    xi_samples,
+    bin_labels,
+    outpath,
+    *,
+    ell_ticks=(400, 1000, 2500, 6000),
+    theta_ticks=(2, 5, 12, 30),
+    c_symbol=r"C_\kappa^{ij}(\ell)",
+    xi_symbol=r"\xi_\kappa^{ij}(\theta)",
+    c_color="#3b5fa8",
+    xi_color="#c8612a",
+    ratio_ylim=(0, 2),
+    ratio_ticks=(0, 1, 2),
+    dpi=600,
+):
+    """Tomographic auto- and cross-spectra (lower triangle) and real-space correlation functions (upper triangle).
+
+    ``c_true``/``xi_true`` are (n_bins, n_bins, n) with pair (i, j), i >= j, filled; ``c_samples``/``xi_samples`` add a
+    leading sample axis. Each panel shows the actual curve (dashed) and the samples' median and 90% interval (5th-95th
+    percentiles), with the ratio to the actual curve underneath (only where the actual value is positive; lines break
+    at non-positive values). A grid of n_bins rows x (n_bins + 2) columns: harmonic pair (i, j) in row i, column j;
+    real-space pair (i, j) in row j, column i + 2, so each row has one empty cell between the two triangles.
+    """
+    nb = c_true.shape[0]
+    pairs = [(i, j) for i in range(nb) for j in range(i + 1)]
+    axis, tick = 10, 8
+    ncol = nb + 2
+    px, py, pw, mh, rh, gap = (
+        2.0,
+        2.05,
+        1.45,
+        0.95,
+        0.62,
+        0.1,
+    )  # cell pitch, panel width, main/ratio heights (in)
+    left, top, bottom, right = 0.85, 0.85, 0.55, 0.1
+    width = left + ncol * px - (px - pw) + right
+    height = top + nb * py - (py - mh - gap - rh) + bottom
+    fig = plt.figure(figsize=(width, height))
+
+    def axes_at(row, col):
+        x0, y0 = left + col * px, top + row * py
+        main = fig.add_axes(
+            [x0 / width, 1 - (y0 + mh) / height, pw / width, mh / height]
+        )
+        ratio = fig.add_axes(
+            [x0 / width, 1 - (y0 + mh + gap + rh) / height, pw / width, rh / height],
+            sharex=main,
+        )
+        return main, ratio
+
+    def draw(ax, rax, x, xlim, actual, samples, color, ticks):
+        lo, med, hi = np.percentile(samples, [5, 50, 95], axis=0)
+        ax.fill_between(
+            x,
+            np.where(lo > 0, lo, np.nan),
+            np.where(hi > 0, hi, np.nan),
+            color=color,
+            alpha=0.25,
+            linewidth=0,
+        )
+        ax.loglog(
+            x,
+            np.where(actual > 0, actual, np.nan),
+            color="black",
+            linestyle="--",
+            linewidth=1.2,
+        )
+        ax.loglog(x, np.where(med > 0, med, np.nan), color=color, linewidth=1.2)
+        ax.set_xlim(*xlim)
+        ax.tick_params(labelbottom=False)
+        show = np.where(actual > 0, 1.0, np.nan)
+        rlo, rmed, rhi = np.percentile(
+            samples / np.where(actual > 0, actual, np.nan), [5, 50, 95], axis=0
+        )
+        rax.fill_between(
+            x, rlo * show, rhi * show, color=color, alpha=0.25, linewidth=0
+        )
+        rax.plot(x, rmed * show, color=color, linewidth=1.2)
+        rax.axhline(1, color="black", linestyle="--", linewidth=0.8)
+        rax.set_xscale("log")
+        rax.set_xlim(*xlim)
+        rax.set_ylim(*ratio_ylim)
+        rax.set_yticks(list(ratio_ticks), [f"{t:g}" for t in ratio_ticks])
+        rax.set_xticks(list(ticks), [f"{t:g}" for t in ticks])
+        rax.xaxis.set_minor_formatter(plt.NullFormatter())
+        for a in (ax, rax):
+            a.spines[["top", "right"]].set_visible(False)
+            a.tick_params(axis="both", which="major", labelsize=tick)
+
+    def ylabels(ax, rax, symbol):
+        ax.set_ylabel(f"${symbol}$", fontsize=axis)
+        rax.set_ylabel("Ratio", fontsize=tick)
+        for a in (ax, rax):
+            a.yaxis.set_label_coords(-0.42, 0.5)
+
+    for i, j in pairs:
+        title = f"Bin {i + 1}" if i == j else f"Bin {i + 1} × Bin {j + 1}"
+        ax, rax = axes_at(i, j)  # harmonic space
+        draw(
+            ax, rax, ell, ell_xlim, c_true[i, j], c_samples[:, i, j], c_color, ell_ticks
+        )
+        ax.set_title(title, fontsize=axis)
+        if j == 0:
+            ylabels(ax, rax, c_symbol)
+        if i == nb - 1:
+            rax.set_xlabel(r"$\ell$", fontsize=axis)
+        else:
+            rax.tick_params(labelbottom=False)
+        ax, rax = axes_at(j, i + 2)  # real space
+        draw(
+            ax,
+            rax,
+            theta,
+            theta_xlim,
+            xi_true[i, j],
+            xi_samples[:, i, j],
+            xi_color,
+            theta_ticks,
+        )
+        ax.set_title(title, fontsize=axis)
+        if (
+            i == j
+        ):  # first real-space panel of its row and lowest of its column (the cells beside it are empty)
+            ylabels(ax, rax, xi_symbol)
+            rax.set_xlabel(r"$\theta$ (arcmin)", fontsize=axis)
+        else:
+            rax.tick_params(labelbottom=False)
+
+    # one legend row, centred over the panels: line styles, then the redshift bins
+    xc = (left + (ncol * px - (px - pw)) / 2) / width
+    y = 1 - 0.1 / height
+    styles = fig.legend(
+        [
+            Line2D([], [], color="black", linestyle="--", linewidth=2.5),
+            _StackedLines((c_color, xi_color)),
+        ],
+        ["Actual", "Posterior samples"],
+        handler_map={_StackedLines: _HandlerStacked()},
+        loc="upper left",
+        bbox_to_anchor=(0, y),
+        ncol=2,
+        fontsize=11,
+        frameon=False,
+        handlelength=3,
+        columnspacing=2.0,
+    )
+    bins = fig.legend(
+        [Line2D([], [], linestyle="none")] * nb,
+        [f"Bin {b + 1}: {bin_labels[b]}" for b in range(nb)],
+        loc="upper left",
+        bbox_to_anchor=(0, y),
+        ncol=nb,
+        fontsize=11,
+        frameon=False,
+        handlelength=0,
+        handletextpad=0,
+        columnspacing=1.6,
+    )
+    fig.canvas.draw()
+    inv = fig.transFigure.inverted()
+    w1 = styles.get_window_extent().transformed(inv).width
+    w2 = bins.get_window_extent().transformed(inv).width
+    sep = 0.35 / width
+    x0 = xc - (w1 + sep + w2) / 2
+    styles.set_bbox_to_anchor((x0, y), transform=fig.transFigure)
+    bins.set_bbox_to_anchor((x0 + w1 + sep, y), transform=fig.transFigure)
     save_figure(
         fig, outpath, dpi=dpi, transparent=True, bbox_inches="tight", pad_inches=0
     )
