@@ -485,3 +485,12 @@ scripts that use it are updated in place, using nbformat for notebooks:
   coverage, bins 1-2 power at l < 1200; guards: per-tile coverage and r of the mean within 0.01 of the baseline), then the
   test square once. Caveat: selecting on val/loss_ms favours the arms selected that way on the validation region's
   large-scale scores; the test square is the unbiased comparison.
+- Regularised 128-tile runs on dc2_102g (2026-12-17, user-approved; `scratch/reg128/run.sh`). Hypothesis: with one sky
+  and cached summaries, stage 2 memorises the training sky's large scales (about 160 independent 64-tile patches, 40 at
+  128 tiles), hence overconfident large scales on new sky; the earlier 128-tile run was far better calibrated at 55' on
+  training-sky squares than on the test square. A 2 x 2 design, 128-tile windows, batch 16, else the baseline settings,
+  checkpoint by lowest val/loss: R0 `mosaic102g_w128_l4_b16` (width 64, dropout 0.1, weight decay 1e-4; 22.7 M
+  parameters), R1 `..._do0.3_wd0.1`, R2 `..._c32` (width 32; 5.7 M parameters), R3 `..._c32_do0.3_wd0.1`. Judged on the
+  validation region first (55' spread/skill, sigma 4'/8' coverage, power at l < 1200; guards as before) together with
+  the two training-sky squares (the train-validation gap in 55' spread/skill; for R0 also at epoch 3 and its last
+  epoch), then the test square once. Checkpoints and samples on NFS (`ckpt/<run>`, `reg128/`).
